@@ -399,6 +399,7 @@ class Z80Builder:
     def add_iy_de(self) -> None: self.emit(0xFD, 0x19)  # IY = IY + DE
     def add_iy_bc(self) -> None: self.emit(0xFD, 0x09)  # IY = IY + BC
     def or_hl_ind(self) -> None: self.emit(0xB6)  # OR (HL)
+    def xor_hl_ind(self) -> None: self.emit(0xAE)  # XOR (HL)
 
     # Bit
     def bit_7_c(self) -> None: self.emit(0xCB, 0x79)
@@ -441,6 +442,7 @@ class Z80Builder:
     def or_c(self) -> None: self.emit(0xB1)
     def or_l(self) -> None: self.emit(0xB5)
     def and_a(self) -> None: self.emit(0xA7)
+    def and_c(self) -> None: self.emit(0xA1)
     def ld_l_a(self) -> None: self.emit(0x6F)
     def ld_h_a(self) -> None: self.emit(0x67)
     def ld_h_n(self, val: int) -> None: self.emit(0x26, val & 0xFF)

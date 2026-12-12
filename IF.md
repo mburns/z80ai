@@ -838,8 +838,48 @@ no deadline has a clock that never leaves zero and `worlds_mystery` is still
 N. That is fine for six rooms and the reason [#108](../../issues/108) wants
 a different instrument for two hundred.
 
-Shifts, and where ten thousand people are at a given hour, are the next two
-steps of [#101](../../issues/101) and are not here. See [ROADMAP.md](ROADMAP.md).
+### Shifts, and who is out
+
+The clock is also a time of day. A turn is a quarter of an hour, the game
+opens at 0600 as First Shift comes on, and the corpus's three shifts run
+0600, 1400 and 2200 for eight hours each - so a shift is 32 turns, a day 96,
+and seed 7's walkthrough sees four shift changes. `C_SHIFT n` is the
+condition: shift `n` is on duty now. Nothing is stored for it; `TIMEOFDAY`
+divides the clock on the device and `libworld.shift_of` in the model.
+
+A cycle has no clamp, so `explore` cannot keep it finite the way it keeps
+`TURN`. Both ways out were measured on `worlds_mystery` with Walk keeping
+First Shift in IT (`tools/shiftcost.py`): the cycle as state refused past
+2,500,000 states at 116 seconds, on its way to about 96 times the 92,064 it
+has without; a horizon of 8 turns was 11,066 states in 0.3 seconds, 24 was
+1,018,960 in 70. So `explore` bounds a shift-reading world at a horizon -
+one shift unless told otherwise - and says so: `None` from that `solve`
+means "not in time", nothing stronger. `reach` was already the ceiling,
+since every shift comes round, and `libplan` steps a cycle for free.
+`explore(cycle=True)` is the exact model, for a world small enough to pay.
+
+Where the corpus's ten thousand are is `libpresence`, after SimSilo's
+`timeline.rs` (MIT, Michael Burns and SimSilo contributors): at work on
+their shift, eating in the Cafeteria the hour after, out on an errand one
+waking hour in eight by a byte hash of who and when, and home otherwise.
+It is a query and not state. `ASK <door>` runs it on the card before the
+household is asked anything - one hop to the flat, the reverse table's run
+for it, a hop to each member's shift - and if every member is out:
+
+```
+> ask 600A about notice
+Nobody answers. A note on the door says the shift ends at the bell.
+```
+
+On the shipped card (`tools/knockcost.py`, Level 2's ring) the check adds
+about 390 card bytes and 3,800 instructions to an ask that answers - 44,997
+and 4,201 against 41,154 and 3,809 before it - and the first ask of a game
+pays about 820 bytes and 9,000 instructions more, once, to find the three
+shifts in the name index. A door nobody answers is cheaper than one that
+does: about 12,300 instructions and 540 bytes, since nobody is asked
+anything. All of it is inside a question's ~4,600 bytes and ~480,000
+instructions. `KNOCK` reads the name beside the door and nothing else, so it
+and every move still read no card at all.
 
 ## The accusation, and a walkthrough for a world too large to search
 
