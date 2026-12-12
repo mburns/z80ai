@@ -126,7 +126,9 @@ SECTIONS: tuple[tuple[str, int, int], ...] = (
 
 #: department -> (home level, job titles). Spread across all three sections on
 #: purpose: if every department sat in the Mids, "which section does X work in"
-#: would have one answer and scoring it would measure nothing.
+#: would have one answer and scoring it would measure nothing. Versions 1
+#: and 2 only: version 3 has SimSilo's titles and levels, through
+#: `departments`.
 DEPARTMENTS: dict[str, tuple[int, tuple[str, ...]]] = {
     "Cafeteria": (1, ("Cook", "Server", "Dishwasher", "Pantry Keeper")),
     "Sheriff's Office": (3, ("Sheriff", "Deputy", "Jailer", "Dispatcher")),
@@ -674,10 +676,22 @@ def _mortal(rng: Random, person: Person) -> None:
         person.fate = (FATES[0] if rng.random() < CLEANING_RATE else FATES[1])
 
 
-def _ordinary_jobs(department: str) -> list[str]:
+def departments(demography: int = 1) -> dict[str, tuple[int, tuple[str, ...]]]:
+    """department -> (home level, job titles) for a version: `DEPARTMENTS`
+    for 1 and 2, and `economy.DEPARTMENTS_V3` - SimSilo's titles and level
+    plan on the same fourteen names - for 3."""
+    if demography == 3:
+        # Imported here: `economy` imports this module.
+        import economy
+
+        return economy.DEPARTMENTS_V3
+    return DEPARTMENTS
+
+
+def _ordinary_jobs(department: str, demography: int = 1) -> list[str]:
     """A department's titles that anybody may hold, which is all but the
     capped ones - those are appointed, by `_appoint`."""
-    return [job for job in DEPARTMENTS[department][1] if job not in TITLE_CAPS]
+    return [job for job in departments(demography)[department][1] if job not in TITLE_CAPS]
 
 
 def _assign_work_v2(rng: Random, person: Person, parents: Sequence[Person]) -> None:
@@ -1066,7 +1080,7 @@ def _school(rng: Random, world: World) -> dict[str, Cohort]:
     it.
     """
     classes: dict[str, Cohort] = {}
-    nursery = DEPARTMENTS["Nursery"][0]
+    nursery = departments(world.demography)["Nursery"][0]
     by_year: dict[int, list[Person]] = {}
     for p in world.people:
         # Anyone who died before six never started. Enrolling them anyway put a
@@ -1108,7 +1122,8 @@ def _crews(rng: Random, world: World) -> dict[str, Cohort]:
         rng.shuffle(staff)
         for i in range(0, len(staff), CREW_SIZE):
             name = f"{dept} {shift.split()[0]} Crew {i // CREW_SIZE + 1}"
-            crews[name] = Cohort(name, "crew", NOW - 40, DEPARTMENTS[dept][0])
+            crews[name] = Cohort(name, "crew", NOW - 40,
+                                 departments(world.demography)[dept][0])
             for p in staff[i:i + CREW_SIZE]:
                 p.crew = name
     return crews
@@ -1447,7 +1462,7 @@ def write(db: sqlite3.Connection, world: World, seed: int,
                          f"{level(n)} of {SILO} lies in {section_of(n)}."))
         edges.append((SOURCE, level(n), "located_in", section_of(n)))
         types.append((SOURCE, "level", level(n)))
-    for dept, (home, jobs) in DEPARTMENTS.items():
+    for dept, (home, jobs) in departments(world.demography).items():
         articles.append((SOURCE, dept,
                          f"{dept} is headquartered on {level(home)} of {SILO} "
                          f"and employs {', '.join(jobs).lower()}."))

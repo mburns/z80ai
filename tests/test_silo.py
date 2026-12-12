@@ -650,6 +650,17 @@ def test_version_one_is_still_the_corpus_the_readme_measured(modules):
 V1_FINGERPRINT = "3e72393bec8c2986d247be1aa981fa5b5bea7ec506ea886bb1667947bb61341c"
 
 
+def test_version_two_is_still_the_corpus_the_readme_measured(modules):
+    """`--demography 2` must not move either, now that version 3 has a
+    department table of its own (#138). Taken from the code before it did."""
+    generate, _ = modules
+    world = generate.populate(Random(SEED), SEED, PEOPLE, demography=2)
+    assert _fingerprint(world) == V2_FINGERPRINT
+
+
+V2_FINGERPRINT = "06d81462cea273dbf7c28b38ebdc102c7a19d0bf9540093de9bd94775a42c95d"
+
+
 def _written(db: sqlite3.Connection) -> str:
     """Articles with their ids, facts, edges and meta, as one digest.
 
@@ -1110,6 +1121,14 @@ def test_v3_a_capped_title_has_at_most_its_cap_at_work(modules, lived):
     over = {t: working.count(t) for t, cap in generate.TITLE_CAPS.items()
             if working.count(t) > cap}
     assert over == {}
+
+
+def test_v3_the_silo_has_a_sheriff_and_a_judge_at_its_full_size(lived_10k):
+    """At 10,000, the size the README claims it for. At 600 the Sheriff's
+    Office is four people, and when every one of appointable age is already
+    a Deputy the post stays empty: seeds 3 and 7 had no Sheriff before
+    version 3 took SimSilo's jobs, and seed 5 has none after."""
+    working = [p.job for p in lived_10k.people if p.alive and p.retired is None]
     assert working.count("Sheriff") == 1
     assert working.count("Judge") == 1
 
@@ -1141,14 +1160,15 @@ def test_v3_children_are_a_fifth_of_the_living(modules, lived):
 def test_v3_a_silo_too_small_for_its_lottery_is_refused(modules):
     """At 100 the Lottery's cap is one ticket a year against 1.3 deaths."""
     generate, _ = modules
-    with pytest.raises(SystemExit, match=r"has 8 living of the 100 asked for.*"
+    with pytest.raises(SystemExit, match=r"has 1 living of the 100 asked for.*"
                                          r"ask for at least 250"):
         generate.populate(Random(1), 1, 100, demography=3)
 
 
 def test_v3_work_kills_only_the_loaded_trades(history, lived):
-    """The fatal injuries are a loading on Mining and the three machinery
-    trades, so nobody else is killed at work."""
+    """The fatal injuries are a loading on Mining, the three machinery
+    trades, and SimSilo's carrying, burns and fields, so an office worker is
+    never killed at work."""
     killed = {p.department for p in lived.people if p.fate == history.AT_WORK}
     assert killed
     assert killed <= set(history.FATAL_SHARE)
@@ -1317,6 +1337,11 @@ def test_v3_no_two_households_share_a_flat(lived):
     only of founders may share a flat with another one.
 
     Two households in one flat is what a flat handed out twice looks like.
+
+    The ties may run through somebody who lived there before and has gone: a
+    widower who remarries brings his children, and when he dies his widow
+    and her stepchildren are one family through him and through nobody
+    still in the flat.
     """
     people = lived.people
     by_flat: dict = {}
@@ -1330,7 +1355,7 @@ def test_v3_no_two_households_share_a_flat(lived):
         return {j for j in (p.father, p.mother, *p.spouses, *p.children)
                 if j is not None}
 
-    def families(here):
+    def families(here, through):
         left, out = set(here), []
         while left:
             seen, todo = set(), [min(left)]
@@ -1338,8 +1363,8 @@ def test_v3_no_two_households_share_a_flat(lived):
                 i = todo.pop()
                 if i not in seen:
                     seen.add(i)
-                    todo += list(ties(i) & here)
-            out.append(seen)
+                    todo += list(ties(i) & through)
+            out.append(seen & here)
             left -= seen
         return out
 
@@ -1350,7 +1375,8 @@ def test_v3_no_two_households_share_a_flat(lived):
         for year in years:
             here = {i for i, since, until in stays
                     if since <= year and (until is None or year < until)}
-            later = [f for f in families(here) if f - founders]
+            through = {i for i, since, _ in stays if since <= year}
+            later = [f for f in families(here, through) if f - founders]
             if len(later) > 1:
                 shared.append((home, year, [sorted(f) for f in later]))
     assert shared == []
@@ -1390,3 +1416,150 @@ def test_the_motive_report_counts_shared_events(silo):
                          ).fetchone()[0]
     report = cases.motive_report(db, 3)
     assert ("named in an event with the victim" in report) == (version == "3")
+
+
+# --- version 3: jobs and levels after SimSilo (issue #138, phase 2) -----------
+
+
+@pytest.fixture(scope="session")
+def lived_10k(history):
+    """Version 3 at the README's size, where a share is worth checking to a
+    point: 600 living is 360 workers, and one of them is 0.3 points."""
+    return history.simulate(18, 10_000)
+
+
+def test_v3_the_workforce_is_simsilos_split_at_ten_thousand(history, lived_10k):
+    from collections import Counter
+
+    staff = Counter(p.department for p in lived_10k.people
+                    if p.alive and p.job and p.retired is None)
+    total = sum(staff.values())
+    weights = history.DEPARTMENT_WEIGHTS
+    off = {d: round(100 * staff[d] / total - 100 * w / sum(weights.values()), 2)
+           for d, w in weights.items()}
+    assert {d: x for d, x in off.items() if abs(x) > 1} == {}
+    assert weights["Farms"] == 24
+    assert weights["Chemical"] == 2
+
+
+def test_v3_titles_inside_a_department_follow_simsilos_roles(lived_10k):
+    """Half of Supply carries, about 8% of Farms keeps animals, 79% of
+    Recycling is sanitation and 75% of the Cafeteria cooks: SimSilo's 245
+    porters to 250 in supply, 81 animal workers to 926 on the farms, and so on."""
+    from collections import Counter
+
+    jobs = Counter(p.job for p in lived_10k.people if p.alive and p.job and p.retired is None)
+    supply = jobs["Runner"] + jobs["Porter"] + jobs["Freight Dispatcher"] + jobs["Landing Keeper"]
+    supply_all = supply + sum(jobs[t] for t in (
+        "Ledger Clerk", "Sorter", "Storekeeper", "Spinner", "Weaver", "Dyer", "Tailor",
+        "Cobbler", "Papermaker", "Printer"))
+    animals = jobs["Herder"] + jobs["Fish Keeper"] + jobs["Hatchery Keeper"] + jobs["Veterinarian"]
+    farms = animals + sum(jobs[t] for t in (
+        "Grower", "Irrigator", "Seed Keeper", "Harvester", "Soil Tender", "Nutrient Tech",
+        "Pollinator", "Blight Warden"))
+    sanitation = (jobs["Sweeper"] + jobs["Launderer"] + jobs["Waste Handler"]
+                  + jobs["Pest Controller"])
+    recycling = sanitation + sum(jobs[t] for t in (
+        "Reclaimer", "Reclaim Sorter", "Melt Operator", "Scrapper"))
+    assert 0.44 < supply / supply_all < 0.56
+    assert 0.05 < animals / farms < 0.11
+    assert 0.72 < sanitation / recycling < 0.86
+
+
+def test_v3_every_title_is_one_article_with_one_part_of_edge(silo_v3):
+    """62 titles from version 1 and 48 from SimSilo's roles, each unique
+    silo-wide, because a title is an article and an article is its title."""
+    _, schema, db = silo_v3
+    source = (schema.SOURCE,)
+    titles = [r[0] for r in db.execute(
+        "SELECT entity FROM entity_type WHERE source = ? AND kind = 'occupation'", source)]
+    assert len(titles) == 110
+    assert len(set(titles)) == 110
+    assert db.execute(
+        "SELECT COUNT(*) FROM entity_type t JOIN edge e ON e.source = t.source "
+        "AND e.subject = t.entity AND e.relation = 'part_of' "
+        "JOIN entity_type d ON d.source = e.source AND d.entity = e.object "
+        "AND d.kind = 'department' "
+        "WHERE t.source = ? AND t.kind = 'occupation'", source).fetchone()[0] == 110
+    assert {"Porter", "Sweeper", "Freight Dispatcher", "Herder"} <= set(titles)
+
+
+def test_v3_departments_sit_in_simsilos_bands(silo_v3):
+    _, schema, db = silo_v3
+    homes = dict(db.execute(
+        "SELECT e.subject, e.object FROM edge e JOIN entity_type t ON t.source = e.source "
+        "AND t.entity = e.subject AND t.kind = 'department' "
+        "WHERE e.source = ? AND e.relation = 'located_in'", (schema.SOURCE,)).fetchall())
+    assert homes == {
+        "Cafeteria": "Level 1", "Sheriff's Office": "Level 3", "Judicial": "Level 5",
+        "Nursery": "Level 12", "Medical": "Level 18", "IT": "Level 31",
+        "Farms": "Level 70", "Recycling": "Level 100", "Supply": "Level 102",
+        "Electrical": "Level 126", "Chemical": "Level 130", "Water Treatment": "Level 136",
+        "Mechanical": "Level 140", "Mining": "Level 142",
+    }
+
+
+def test_versions_one_and_two_keep_their_department_levels(silo):
+    """Only version 3 moves: Medical is on Level 82 everywhere else."""
+    _, schema, db = silo
+    version = db.execute("SELECT value FROM meta WHERE key = 'silo.demography'"
+                         ).fetchone()[0]
+    medical = db.execute("SELECT object FROM edge WHERE source = ? AND subject = 'Medical' "
+                         "AND relation = 'located_in'", (schema.SOURCE,)).fetchone()[0]
+    assert medical == ("Level 18" if version == "3" else "Level 82")
+
+
+def test_v3_departments_still_span_three_sections(modules):
+    """Five Up Top, four in the Mids, five Down Deep: "which section" keeps
+    three answers worth scoring."""
+    from collections import Counter
+
+    generate, _ = modules
+    sections = Counter(generate.section_of(home) for home, _ in generate.departments(3).values())
+    assert sections == {"Up Top": 5, "The Mids": 4, "Down Deep": 5}
+
+
+def test_the_department_level_questions_are_scored_against_the_corpus_version(silo):
+    """`questions.py` reads the version from `meta`; reading version 1's
+    table scored version 3's seven moved departments as misses."""
+    import questions
+
+    _, _, db = silo
+    archive = questions.load(db)
+    subjects = Random(0).sample(archive.people, 200)
+    scored = {q.label: s for q, s in questions.run(db, archive, subjects, 0)}
+    level = scored["which level is X's department on"]
+    section = scored["which section does X's father's department sit in"]
+    assert level.asked > 50
+    assert level.walked == level.asked
+    assert section.asked > 20
+    assert section.walked == section.asked
+
+
+def test_no_v3_title_is_a_fate_or_an_event_kind(modules, history):
+    """A title called Cleaner would share a word with the Cleaning fate, in
+    BM25 and in a player's reading; SimSilo's cleaner is a Sweeper here."""
+    generate, _ = modules
+    titles = {t for _, jobs in generate.departments(3).values() for t in jobs}
+    words = {w for t in titles for w in t.lower().split()}
+    assert titles & {*history.FATES, *history.EVENT_KINDS} == set()
+    assert {"cleaner", "cleaning"} & words == set()
+
+
+def test_every_simsilo_role_has_a_title_or_an_office(modules):
+    """74 roles, 73 names - `baker` is in two of SimSilo's departments - and
+    every one is a version 3 title or "" for an office that is a department
+    here. Every title version 3 adds comes from one of them."""
+    import economy
+    import simsilo
+
+    generate, _ = modules
+    roles = [r.name for d in simsilo.ROLES for r in d.roles]
+    titles = {t for _, jobs in generate.departments(3).values() for t in jobs}
+    added = {t for jobs in economy.NEW_TITLES_V3.values() for t in jobs}
+    assert len(roles) == 74
+    assert set(roles) == set(economy.ROLE_TITLE)
+    assert set(economy.ROLE_TITLE.values()) - {""} <= titles
+    assert added <= set(economy.ROLE_TITLE.values())
+    assert len(added) == 48
+    assert set(economy.TITLE_WEIGHTS_V3) <= titles - set(generate.TITLE_CAPS)

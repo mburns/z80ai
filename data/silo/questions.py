@@ -66,7 +66,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import generate
 import schema
-from generate import DEPARTMENTS, NOW, section_of
+from generate import NOW, section_of
 from schema import SOURCE
 
 import libgraph
@@ -101,6 +101,12 @@ class Archive:
     cohort: dict[str, list[tuple[str, int, int]]] = field(
         default_factory=lambda: defaultdict(list))
     by_surname: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
+    #: The `--demography` the corpus was made with, from `meta`: version 3
+    #: puts seven departments on other levels.
+    demography: int = 1
+
+    def home_level(self, department: str) -> int:
+        return generate.departments(self.demography)[department][0]
 
     @property
     def people(self) -> list[str]:
@@ -123,7 +129,11 @@ class Archive:
 def load(db: sqlite3.Connection) -> Archive:
     """Read the archive out of `fact`, `residence` and `membership`."""
     a = Archive()
-    numeric = {"born": a.born, "died": a.died, "generation": a.generation}
+    version = db.execute("SELECT value FROM meta WHERE key = ?",
+                         (f"{SOURCE}.demography",)).fetchone()
+    # A file written before versions existed has no row, and is version 1.
+    a.demography = int(version[0]) if version else 1
+    numeric ={"born": a.born, "died": a.died, "generation": a.generation}
     textual = {"father": a.father, "mother": a.mother, "department": a.department,
                "occupation": a.job, "shift": a.shift, "address": a.address,
                "birth_level": a.birth_level, "class": a.school, "crew": a.crew,
@@ -350,11 +360,11 @@ def questions(a: Archive) -> list[Question]:
                  guess=lambda a, x: {top_section},
                  guess_label=f"always {top_section!r}"),
         Question("which level is X's department on", "value",
-                 lambda a, x: {generate.level(DEPARTMENTS[a.department[x]][0])},
+                 lambda a, x: {generate.level(a.home_level(a.department[x]))},
                  ["works_in", "located_in"], asks=lambda a, x: x in a.department),
 
         Question("which section does X's father's department sit in", "value",
-                 lambda a, x: {section_of(DEPARTMENTS[a.department[a.father[x]]][0])},
+                 lambda a, x: {section_of(a.home_level(a.department[a.father[x]]))},
                  ["father_is", "works_in", "located_in", "in_section"],
                  asks=lambda a, x: a.father.get(x) in a.department),
         Question("which shift does X's paternal grandfather work", "value",
