@@ -88,6 +88,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "data" / "silo")
 import cases
 
 import buildif
+import buildwho
 import libworld
 import transcript
 from libhost import AgonHost
@@ -124,12 +125,12 @@ PRICES: dict[str, Price] = {
 #: the game and checks the parser knows, so the manual cannot promise a
 #: word the game does not have.
 VERBS = ("LOOK", "INVENTORY", "TAKE", "DROP", "READ", "EXAMINE", "KNOCK",
-         "ACCUSE", "USE", "UP", "DOWN", "EAST", "WEST")
+         "ACCUSE", "USE", "UP", "DOWN", "EAST", "WEST", "HELP")
 
 HELP = """\
 You are playing a text adventure in Silo 18, a sealed underground silo whose
-levels are joined by one long stair. Type one command a turn; the game reads
-the first two words.
+levels are joined by one long stair. Type one command a turn. HELP lists the
+game's verbs, and is not a turn.
 
 Moving: UP, DOWN, NORTH, SOUTH, EAST, WEST, or U, D, N, S, E, W. A door off
 the stair is marked with its department. On levels with dwellings the ring
@@ -138,11 +139,12 @@ Looking: LOOK (or L) describes where you are. INVENTORY (or I) lists what
 you carry.
 Things: TAKE <thing>, DROP <thing>, READ <thing> (or EXAMINE, or X).
 Terminals: USE at a terminal to consult the archive, LEAVE to stand up.
-Dwellings: an address is level, number, ring, so 107 1030 A is the door
-marked 1030A on the ring of Level 107. KNOCK <door> on a ring says who
-lives behind it.
-ACCUSE <door>, standing on that ring, names the household behind it as the
-killer. You get one accusation, right or wrong."""
+People: call them by name. KNOCK <name> says where somebody lives, or, at
+their door, who is behind it. A whole name works for anybody; a surname or
+a first name alone, once you have read about them or are standing on their
+ring - and if it fits two people, the game asks which.
+ACCUSE <name>, standing on their ring, names them as the killer. You get one
+accusation, right or wrong."""
 
 OPENING = """\
 Somebody in Silo 18 has died, and the record says natural causes. It was not.
@@ -157,9 +159,15 @@ SYSTEM = (f"{HELP}\n\n{OPENING}\n\nReply with exactly one command for the "
 
 #: What the parser says when it did not match. The texts are the game's own,
 #: so a reworded message is followed here rather than silently missed.
-REFUSALS = tuple(buildif.MESSAGES[key].rstrip("'") for key in (
+REFUSALS = (*(buildif.MESSAGES[key].rstrip("'") for key in (
     "MSGVERB", "MSGNOUN", "MSGWHAT", "MSGNOONE", "MSGNODOOR",
-    "MSGACCUSEWHO", "MSGKNOCKWHAT"))
+    "MSGACCUSEWHO", "MSGKNOCKWHAT", "MSGASKFORM")),
+    buildwho.MESSAGES["WS_NOBODY"].rstrip("'"))
+
+#: A name that fits several people, asked back: "Which Morris: A or B?" -
+#: matched on its shape, the typed name in capitals and a colon, so "Which
+#: slot? 1 to 9." and prose that happens to start with "Which" are not it.
+TIE = re.compile(r"Which [A-Z][A-Za-z0-9]*( [A-Z][A-Za-z0-9]*)*: \S")
 
 #: How a run ended. `error` and `hang` are the harness's failures rather than
 #: the player's, and are kept out of a solve rate's denominator.
@@ -385,6 +393,12 @@ class Game:
         """The room the player is in, read off the device."""
         return self.host.cpu.peek(self.builder.labels["HERE"])
 
+    def flags(self, count: int) -> tuple[int, ...]:
+        """The world's flags, read off the device: what a name resolves
+        against, since one word of it is enough only once read about."""
+        at = self.builder.labels["FLAGS"]
+        return tuple(self.host.cpu.peek(at + i) for i in range(count))
+
     def send(self, command: str) -> str:
         """Type one line; what the game said back, its echo first."""
         if self.ended:
@@ -415,19 +429,25 @@ def closing_message(world: libworld.World) -> str | None:
 def refusal(screen: str) -> str | None:
     """The parser's refusal in a screen, or None if it matched."""
     for line in screen.splitlines():
-        if line.startswith(REFUSALS):
+        if line.startswith(REFUSALS) or TIE.match(line):
             return line.strip()
     return None
 
 
-def accused(world: libworld.World, room: int, command: str) -> str:
+def accused(world: libworld.World, room: int, command: str,
+            flags: tuple[int, ...] = ()) -> str:
     """Who an `accuse` named: the household on a door in the room it was
-    typed in, which is the only accusation a case world has. The word
-    itself if no door there has it."""
+    typed in, by its number or by the one person a name fits there -
+    `World.resolve`, with the flags the game had set, which is what the
+    device resolves against. The word itself if neither."""
     words = command.split()
     word = words[1].lower() if len(words) > 1 else ""
-    for door in world.doors:
-        if door.room == room and door.name.lower() == word and door.subject:
+    count, found = world.resolve(libworld.phrase_of(command, 0), room,
+                                 flags or (0,) * world.flags)
+    named = found[0].door if count == 1 else None
+    for index, door in enumerate(world.doors):
+        if door.room == room and door.subject and (
+                door.name.lower() == word or index == named):
             return door.subject
     return word
 
@@ -503,7 +523,7 @@ def _turns(game: Game, world: libworld.World, player: Player, run: Run,
         # What is typed is what is recorded: ASCII, and LOOK for nothing,
         # since an empty line is a turn and the API refuses an empty reply.
         command = to_ascii(reply.command).strip() or "look"
-        room = game.here()
+        room, flags = game.here(), game.flags(world.flags)
         screen = game.send(command)
         run.commands.append(command)
         exchanges.append((latest, command))
@@ -514,7 +534,7 @@ def _turns(game: Game, world: libworld.World, player: Player, run: Run,
         said = _flat(screen)
         if win in said or lose in said:
             run.verdict = SOLVED if win in said else WRONG
-            run.accused = accused(world, room, command)
+            run.accused = accused(world, room, command, flags)
             return
         if closing is not None and _flat(closing) in said:
             run.verdict = DEADLINE

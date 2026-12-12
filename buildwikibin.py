@@ -629,9 +629,13 @@ def build(num_docs: int, index_name: str = "WIKI.IDX",
             buildnames.emit_lookup(
                 b, oracle.num_names, oracle.num_edges, oracle.forward_at,
                 buildnames.labels_for(oracle.relations),
-                notice_label="NOTICE" if world is not None else None)
+                notice_label="NOTICE" if world is not None else None,
+                resolve_label="WHO_LOOKUP" if world is not None else None)
             if world is not None:
                 import buildtestimony
+                import buildwho
+
+                buildwho.emit_lookup_hook(b)
 
                 buildtestimony.emit_testimony(
                     b, oracle.relations, oracle.forward_at, oracle.num_edges)

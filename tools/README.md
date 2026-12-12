@@ -45,6 +45,14 @@ a person would not have — a manual (`HELP`) and the back of the box
 game so far goes to the model as a conversation with prompt caching on it, so
 a turn pays full price for one screen and a cache read for the rest.
 
+The manual teaches names, not addresses. It used to explain that `107 1030 A`
+is the door marked `1030A` on Level 107's ring, because `ACCUSE` took a door
+and a model thinks in people; since #144 the game takes the person -
+`accuse lisa morris` at her door, and `knock morris` from anywhere, once a
+document has named her, to be told which door that is - and the coaching
+is gone. `HELP` in the game lists the
+same verbs, and is not a turn.
+
 A run ends at `ACCUSE`, at the deadline, at `--max-turns`, or at `quit`. Each
 seed writes two files to `data/silo/detective/`. The **review file** is the
 one to read: the verdict, turns against the walkthrough, who was accused and

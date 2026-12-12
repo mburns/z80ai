@@ -779,15 +779,17 @@ sentence and is impossible because `where[k]` is `CARRIED` *or* a room.
 | | bytes | |
 |---|---:|---:|
 | the search program, no world | 4,842 | |
-| carrying `worlds.silo()` | 10,989 | +6,147 |
-| carrying `worlds_mystery.mystery()` | 14,567 | +9,725 |
+| carrying `worlds.silo()` | 14,409 | +9,567 |
+| carrying `worlds_mystery.mystery()` | 18,517 | +13,675 |
 
 The first delta was 4,434 for as long as this file claimed a world costs the
 oracle binary under 5 KB. Save, restore and the archive's log took it to
 5,512 — a kilobyte, most of it the four routines that talk to the card and
 the buffer a save goes through — the Voice's four actions and two conditions
-another 134, and doors, testimony and the accusation the rest. The claim is
-now "about 6 KB", which is still the small half by a factor of six. The second is what people,
+another 134, and doors, testimony and the accusation the rest. Names as
+nouns and `HELP` ([below](#a-name-is-a-noun)) took it from about 6 KB to
+9,567: 1.7 KB of resolver, 0.7 KB of manual, half a kilobyte of buffers.
+That is still the small half, by a factor of four. The second is what people,
 topics, dialogue and the attention counter add on top, and most of it is
 prose rather than code.
 
@@ -1217,7 +1219,118 @@ by id exactly as the card does, so the two agree on what tied. An author
 whose two records share every rare word has made a query the card will
 always bounce, and `tests/test_specify.py` is the shape of that mistake.
 
+## A name is a noun
+
+```
+> knock morris
+Which Morris: Robert U. Morris or Lisa V. Morris?
+
+> accuse lisa morris
+There is a long silence at the door of Lisa V. Morris. Then: 'The gate log.
+I thought nobody read the gate log.' The deputy is already on the stair.
+```
+
+The word table has no word for Lisa V. Morris, and the first player of a
+generated case (`tools/detective.py`) had to be taught that `107 1000 A` is
+the door marked `1000A` on Level 107's ring before it could accuse anybody.
+A player thinks in people. So `KNOCK`, `ASK ... ABOUT`, `ACCUSE` and the
+archive's `LOOKUP` take a name, and `buildwho.py` resolves it.
+
+**Only after the tables miss.** Every verb tries its own words first - a
+person, a door, a topic, a thing - exactly as before, and comes to a name
+only when they have all said no. That is why `case7.txt` plays byte for byte
+as it did, and why `knock 999z` still says there is no door marked `999Z`.
+
+**Against what the world already holds.** Two sources, both image: the
+household on every door of the room the player stands in, and `World.names`
+- the victim and the circle, each with the door of their flat and the flags
+their documents raise when picked up. A whole name (`Lisa V. Morris`, or
+`Lisa Morris` for a title of that shape) fits anybody either holds. One word
+fits only somebody *met* - their door is in this room - or *read about* -
+one of their flags is set. Both are derived from `HERE` and `FLAGS`, which
+the overlay already keeps, so a name adds nothing to a save file and the
+per-case table is bounded at `libworld.MAX_NAMES`, 32; a case uses six to
+nine.
+
+**A tie is a question back, here too.** Two people one word fits are asked
+about, in the order `World.resolve` finds them, and it is not a turn. A
+name that fits nobody is named back - `You do not know anybody called 'ZZ
+QQ'.` - and a one-word miss is the verb's own refusal. A tie and a miss
+both append the line to `SILO.ASK`, like any line nothing could act on.
+
+**At their door, a name is the door.** A name resolves to a person and
+through their door to a room. Named where the door is, the verb acts on the
+door and nothing else: `knock lisa morris` is `knock 1000a`, and `accuse
+lisa morris` is `accuse 1000a` - the household compared with the culprit,
+an empty flat refused with "Nobody answers." So a name can never mean more
+than its door. The victim is filed at her flat, which after a death is
+empty or her widower's; naming her there is that door's accusation, and
+the first version, which compared the person instead, spent the one shot
+where the door refused it. Named anywhere else, the game says where they
+live and spends nothing: the one accusation is not used up by a name said
+on the wrong floor, nor by a tie or a name that fits nobody.
+
+**"Met" means "in this room".** One word reaches the households on the
+doors around the player and the case's people whose door is here - the
+names written beside the doors they are looking at - and nobody they spoke
+to two floors up. Nothing records a meeting; it is where the player
+stands.
+
+**A whole name is a test of who is in the case.** `World.names` holds the
+victim and the circle, and a whole name reaches any of them from anywhere,
+before a document has been read: `knock destiny moore` on the first turn
+says where she lives, where a stranger's name says nobody is called that.
+So a player who guesses names can learn who the persons of interest are
+before the Judicial file says so. It does not say which of them did it -
+every one resolves alike, and the accusation is still the door's - and the
+file names them all a few levels down the stair, so it is a shortcut to the
+cast, not to the culprit. Gating whole names on the flags too would close
+it, and would also make `knock lisa v. morris` fail for a player who read
+her name on a door; this keeps the door.
+
+**`ASK` without `ABOUT`.** `ask 600a notice` still works word by word. Two
+words that fit nobody - `ask morris rice` - are a person and a topic run
+together, so the game gives the form back (`ASK ... ABOUT ...`) and it is
+not a turn. `World.step` takes `accuse
+<name>` where the device does, and `explore` does not enumerate it - a name
+is another way of saying a door it already follows - so the state count of
+every world is what it was.
+
+**And the card for the rest.** After `ABOUT`, a whole name the world does
+not hold is handed to the testimony as typed, and the card's name index
+resolves it among all ten thousand: `ask 600a about dylan smith`. At the
+archive, a one-word `LOOKUP` the world can make whole is looked up as the
+whole title; anything else is hashed as typed, as before.
+
+Measured on Case Zero's standalone binary, standing on Level 107's ring of
+72 doors (`tests/test_names_as_nouns.py` holds a bound on the same shape):
+
+| | instructions | card bytes |
+|---|---:|---:|
+| `knock 1000a`, for scale | 6,249 | 0 |
+| `knock lisa v. morris` | 19,115 | 0 |
+| `knock lisa morris` | 18,924 | 0 |
+| `knock bonilla`, one word, read about | 32,672 | 0 |
+| `knock morris`, a tie, asked back | 35,427 | 14 written |
+| `accuse lisa morris` | 19,976 | 0 |
+| `lookup alexander e wong` at the archive, for scale | 12,904 | 4,031 |
+
+A whole name costs about 12,800 instructions more than the door it names,
+which is what `LOOKUP` costs on the card - and it reads nothing. Most of it
+is the ring: seventy-two households tried by their first letters, and the
+one or two that pass normalised and compared. One word costs twice that,
+because the last word of every title has to be found before it can be
+ruled out. The fourteen bytes are the tie's line going to `SILO.ASK`. A
+plain move still reads and writes nothing.
+
 ## What it does not do yet
+
+`GO TO <name>` is travel, which is [#143](../../issues/143): `WHO_FIND`
+already leaves the room their door is on in `WHO_ROOM`, and `WHO_PHRASE`
+already drops the `TO`. A corpus person the world does not hold - not on
+this ring, not in the case - is reachable by name only where the card is
+already answering; finding their door through the card's `lives_at` edge
+is the same walk, and waits for it.
 
 No daemons, no containers, no ranking. No screen mode and no status line:
 `PRWRAP` decides where a line ends, and nothing here has ever told the

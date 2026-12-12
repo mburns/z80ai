@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import buildwho
 import libagonio
 import libworld
 from libagon import (
@@ -85,7 +86,10 @@ LINE_STRIDE = 1 + 1 + 1 + 1 + 3
 #: natural phrasing of that has a preposition in the middle - so either the
 #: splitter loses it or every command becomes four words wide, and four words
 #: costs `TAKE` and `DROP` a slot neither has ever used.
-NOISE_WORDS: tuple[str, ...] = ("ABOUT", "THE", "A", "AN", "TO", "AT", "FOR")
+#:
+#: In `libworld` because the name a command holds is read past them too, and
+#: `ABOUT` is where one name ends and another begins.
+NOISE_WORDS = libworld.NOISE_WORDS
 
 #: Verb ids, in the order the verb table lists them. Directions come first so
 #: that a verb id below `len(DIRECTIONS)` *is* the direction index.
@@ -123,6 +127,9 @@ V_KNOCK = V_RESTORE + 1
 #: Name the culprit. Once: the genre gives a detective one accusation, and
 #: `ACCUSED` in the overlay is what makes a restore not give it back.
 V_ACCUSE = V_KNOCK + 1
+#: The verbs and the forms they take. Not a turn, like `SAVE`: reading the
+#: manual is not something the world can notice.
+V_HELP = V_ACCUSE + 1
 
 #: Stack margin below the top of SRAM, matching every other Agon build here.
 STACK_MARGIN = 0x1000
@@ -150,7 +157,7 @@ def _words(world: World) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
               ("READ", V_EXAMINE),
               ("ASK", V_ASK), ("TALK", V_ASK),
               ("SAVE", V_SAVE), ("RESTORE", V_RESTORE), ("LOAD", V_RESTORE),
-              ("KNOCK", V_KNOCK), ("ACCUSE", V_ACCUSE)]
+              ("KNOCK", V_KNOCK), ("ACCUSE", V_ACCUSE), ("HELP", V_HELP)]
 
     nouns = [(thing.name.upper(), index)
              for index, thing in enumerate(world.things)]
@@ -293,6 +300,8 @@ def emit_dispatch(b: EZ80Builder, quit_label: str) -> None:
     b.jp_z("DO_KNOCK")
     b.cp_n(V_ACCUSE)
     b.jp_z("DO_ACCUSE")
+    b.cp_n(V_HELP)
+    b.jp_z("DO_HELP")
     b.jp("DO_GO")                    # below LOOK: the id is a direction
 
     b.label("DO_LOOK")
@@ -371,12 +380,20 @@ def emit_world_routines(b: EZ80Builder, world: World,
     _emit_save_restore(b, world)
     _emit_doors(b, world)
     _emit_accuse(b, world)
+    buildwho.emit_routines(b, world)
+
+    b.label("DO_HELP")
+    b.ld_hl_label("MSGHELP")
+    b.call("PRWRAP")
+    b.call("PRNL")
+    b.jp("NOTURN")
 
 
 def emit_world_tables(b: EZ80Builder, world: World) -> None:
     """Rooms, things, words and text - none of which change."""
     verbs, nouns = _words(world)
     _emit_tables(b, world, verbs, nouns)
+    buildwho.emit_tables(b, world)
 
 
 def emit_world_ram(b: EZ80Builder, world: World,
@@ -389,6 +406,7 @@ def emit_world_ram(b: EZ80Builder, world: World,
     means, and they can because both only ever read it.
     """
     _emit_ram(b, world, shared_console)
+    buildwho.emit_ram(b)
 
 
 def _ldptr(b: EZ80Builder) -> None:
@@ -1111,7 +1129,7 @@ def _emit_ask(b: EZ80Builder, world: World, testify_label: str) -> None:
     # world with no card can say nobody answers and be right.
     b.label("ASK_DOOR")
     b.call("DOORID")
-    b.jp_c("ASK_NOBODY")
+    b.jp_c("ASK_NAME")
     b.ld_mem_label_a("ASKDOOR")
     b.call("DOORSUBJ")
     b.ld_a_hl()
@@ -1120,6 +1138,7 @@ def _emit_ask(b: EZ80Builder, world: World, testify_label: str) -> None:
     b.ld_de_label("TS_WHOBUF")
     b.call("COPYSTR")
 
+    b.label("ASK_ABOUT")
     b.ld_a_mem_label("W3LEN")
     b.or_a()
     b.jp_z("ASK_WHAT")
@@ -1168,8 +1187,32 @@ def _emit_ask(b: EZ80Builder, world: World, testify_label: str) -> None:
     b.ld_a_mem_label("W3LEN")
     b.ld_mem_label_a("W2LEN")
     b.call("DOORID")
-    b.jp_c("ASK_NOTOPIC")
+    b.jp_c("AD_NAME")
     b.call("DOORSUBJ")
+    b.jp("AD_WHOM")
+
+    # A name after ABOUT: somebody the world knows, as their title; a tie
+    # asked back; or, for a whole name it does not hold, the name itself -
+    # the card's name index is what the testimony resolves it through, and
+    # it holds all ten thousand.
+    b.label("AD_NAME")
+    b.ld_a_n(1)
+    b.call("WHO_FIND")
+    b.or_a()
+    b.jr_z("AD_RAW")
+    b.cp_n(2)
+    b.jr_nc("AD_TIE")
+    b.ld_hl_mem_label("WHO_TITLE")
+    b.jp("AD_WHOM")
+    b.label("AD_TIE")
+    b.ld_a_n(1)
+    b.ld_mem_label_a("WHO_WHY")
+    b.jp("WHO_FAIL")
+    b.label("AD_RAW")
+    b.ld_a_mem_label("WHO_WORDS")
+    b.cp_n(2)
+    b.jp_c("ASK_NOTOPIC")            # one word: the word nobody wrote
+    b.ld_hl_label("WHO_BUF")
 
     b.label("AD_WHOM")               # HL: the subject's title, or 0
     b.ld_a_hl()
@@ -1197,6 +1240,55 @@ def _emit_ask(b: EZ80Builder, world: World, testify_label: str) -> None:
     b.xor_a()
     b.ld_de_a()
     b.ret()
+
+    # `ASK <name> ABOUT ...`: the person, at their door, answers for the
+    # household. `SPLIT`'s third word was the name's second, so the third
+    # slot is refilled with the first word after ABOUT before the topic,
+    # thing and door tables are tried on it - the same word `SPLIT` would
+    # have put there had the person been one word.
+    b.label("ASK_NAME")
+    b.ld_hl_label("ASK_NOBODY")
+    b.ld_mem_label_hl("WHO_ELSE")
+    b.xor_a()
+    b.call("WHO_DOOR")
+    b.jp_nc("AN_FOUND")
+    # `ask morris rice` - two words, no ABOUT, fitting nobody - is a person
+    # and a topic run together, not a name. Said back as the form, and not
+    # a turn, rather than "nobody called MORRIS RICE".
+    b.ld_a_mem_label("WHO_WHY")
+    b.or_a()
+    b.jp_nz("WHO_FAIL")
+    b.ld_a_mem_label("WHO_PART")
+    b.or_a()
+    b.jp_nz("WHO_FAIL")              # there was an ABOUT
+    b.ld_a_mem_label("WHO_WORDS")
+    b.cp_n(2)
+    b.jp_c("WHO_FAIL")
+    b.ld_hl_label("MSGASKFORM")
+    b.call("PRWRAP")
+    b.call("PRNL")
+    b.jp("NOTURN")
+    b.label("AN_FOUND")
+    b.ld_mem_label_a("ASKDOOR")
+    b.ld_hl_mem_label("WHO_TITLE")
+    b.ld_de_label("TS_WHOBUF")
+    b.call("COPYSTR")
+    b.ld_a_n(1)
+    b.call("WHO_PHRASE")
+    b.ld_a_mem_label("WHO_FEND")
+    b.cp_n(MAX_WORD_LEN)
+    b.jr_c("AN_W3")
+    b.ld_a_n(MAX_WORD_LEN)           # where `SP_COPY` would have cut it
+    b.label("AN_W3")
+    b.ld_mem_label_a("W3LEN")
+    b.or_a()
+    b.jp_z("ASK_WHAT")
+    b.ld_bc_nn(0)
+    b.ld_c_a()
+    b.ld_hl_label("WHO_BUF")
+    b.ld_de_label("W3")
+    b.ldir()
+    b.jp("ASK_ABOUT")
 
     for label, message in (("ASK_WHO", "MSGASKWHO"),
                            ("ASK_ABSENT", "MSGASKGONE"),
@@ -1941,6 +2033,25 @@ MESSAGES: dict[str, str] = {
     "MSGNOACCUSE": "There is nobody here to accuse of anything.",
     "MSGACCUSEWHO": "Accuse whom?",
     "MSGACCUSED": "You have made your accusation.",
+    "MSGASKFORM": "Ask whom about what? ASK a door, a person or a name ABOUT "
+                  "something.",
+    # `tests/test_names_as_nouns.py` sends every capitalised word of this to
+    # the parser, so the manual cannot name a verb the game does not have.
+    "MSGHELP": (
+        "Moving: NORTH SOUTH EAST WEST UP DOWN, or N S E W U D. LOOK (or L) "
+        "says where you are.\n"
+        "Things: TAKE, DROP, EXAMINE (or X, READ) a thing. INVENTORY (or I) "
+        "lists what you carry.\n"
+        "People: KNOCK on a door, or on somebody by name. ASK a door, a "
+        "person or a name ABOUT a topic, a thing, a door or a name.\n"
+        "Names: whole, as Edward Y. Butler or Edward Butler, for anybody; "
+        "one word, as Butler, for somebody you have met or read about. Named "
+        "away from their door, they are said to live where they do.\n"
+        "ACCUSE a person, a door or a name, at their door: once, right or "
+        "wrong.\n"
+        "The archive: USE a terminal, LEAVE to stand up; CONSULT a thing you "
+        "carry to look up what it names.\n"
+        "SAVE and RESTORE, with a slot 1 to 9. HELP, this. QUIT."),
 }
 
 
@@ -1986,7 +2097,8 @@ def _emit_accuse(b: EZ80Builder, world: World) -> None:
             b.jp("AC_LOSE")
     b.label("AC_DOOR")
     b.call("DOORID")
-    b.jp_c("BADNOUN")
+    b.jp_c("AC_NAME")
+    b.label("AC_ATDOOR")             # A: a door here, DOORROW this room's
     b.call("DOORSUBJ")
     b.ld_a_hl()
     b.or_a()
@@ -1994,6 +2106,18 @@ def _emit_accuse(b: EZ80Builder, world: World) -> None:
     b.ld_de_label("CULPRIT")
     b.call("STREQ")
     b.jp_z("AC_WIN")
+    b.jp("AC_LOSE")
+
+    # A name, at their door, is the door's accusation and nothing else: the
+    # household is compared, so a name whose door is empty or somebody
+    # else's - a victim on the widower's door - answers as the door does.
+    b.label("AC_NAME")
+    b.ld_hl_label("BADNOUN")
+    b.ld_mem_label_hl("WHO_ELSE")
+    b.xor_a()
+    b.call("WHO_DOOR")
+    b.jp_c("WHO_FAIL")
+    b.jp("AC_ATDOOR")
 
     b.label("AC_LOSE")
     b.ld_a_n(1)
@@ -2031,31 +2155,8 @@ def _emit_accuse(b: EZ80Builder, world: World) -> None:
     b.call("PRNL")
     b.jp("NOTURN")
 
-    # STREQ: zero flag set when the NUL-terminated strings at HL and DE are
-    # the same, case-insensitively - a door's subject as written against the
-    # culprit as written, which an author may have cased differently.
-    b.label("STREQ")
-    b.ld_a_de()
-    b.call("UPCASE")
-    b.ld_c_a()
-    b.ld_a_hl()
-    b.call("UPCASE")
-    b.cp_c()
-    b.ret_nz()
-    b.or_a()
-    b.ret_z()
-    b.inc_hl()
-    b.inc_de()
-    b.jr("STREQ")
-
-    b.label("UPCASE")
-    b.cp_n(ord("a"))
-    b.ret_c()
-    b.cp_n(ord("z") + 1)
-    b.ret_nc()
-    b.sub_n(0x20)
-    b.ret()
-
+    # `STREQ` - a door's subject or a name against the culprit as written,
+    # which an author may have cased differently - is `buildwho`'s now.
     b.label("CULPRIT")
     b.ascii(world.culprit)
     b.db(0)
@@ -2084,7 +2185,17 @@ def _emit_doors(b: EZ80Builder, world: World) -> None:
     b.or_a()
     b.jr_z("KN_WHAT")
     b.call("DOORID")
-    b.jr_c("KN_NONE")
+    b.jr_c("KN_NAME")
+    b.jp("DOORSAY")
+
+    # Not a door here: a name, whose door may be. `KN_NONE` is still what a
+    # one-word miss says, so `knock 999z` reads as it always did.
+    b.label("KN_NAME")
+    b.ld_hl_label("KN_NONE")
+    b.ld_mem_label_hl("WHO_ELSE")
+    b.xor_a()
+    b.call("WHO_DOOR")
+    b.jp_c("WHO_FAIL")
     b.jp("DOORSAY")
 
     b.label("KN_WHAT")
@@ -2199,9 +2310,16 @@ def _emit_door_tables(b: EZ80Builder, world: World) -> None:
         b.ds(16 - 9)                 # pad to sixteen, so the row is four shifts
 
     for room, indices in by_room.items():
-        _emit_word_table(b, f"DOORW{room}",
-                         [(world.doors[i].name.upper(), local)
-                          for local, i in enumerate(indices)])
+        # `_emit_word_table`'s shape, with a label on each entry so that a
+        # name's row can point at the word its door is marked with.
+        b.label(f"DOORW{room}")
+        for local, i in enumerate(indices):
+            word = world.doors[i].name.upper()
+            b.label(f"DWORD{i}")
+            b.db(len(word))
+            b.ascii(word)
+            b.db(local)
+        b.db(0)
         b.label(f"DOORT{room}")
         for i in indices:
             b.fixup_word(f"DDESC{i}")
@@ -2559,7 +2677,9 @@ def _emit_tables(b: EZ80Builder, world: World,
 
     _emit_word_table(b, "VERBS", verbs)
     _emit_word_table(b, "NOUNS", nouns)
-    _emit_word_table(b, "NOISE", [(w, 0) for w in NOISE_WORDS])
+    # `ABOUT` is 1 and the rest 0: the splitter drops them all alike, and
+    # `WHO_PHRASE` ends one name and starts the next at the 1.
+    _emit_word_table(b, "NOISE", [(w, int(w == "ABOUT")) for w in NOISE_WORDS])
     if world.people:
         _emit_word_table(b, "PEOPLEW", _people_words(world))
     if world.topics:
