@@ -38,7 +38,7 @@ import libworld
 import worlds_mystery
 from libhost import AgonHost
 from libworld import ALIBI, MOTIVE, NONE, RECORD, Name, Note, Room, World
-from test_cases import EVEN_SEEDS, _database
+from test_cases import EVEN_SEEDS, NEIGHBOURS, _database, _grudges
 
 #: What the clue table's documents are called in the notebook, by kind.
 LABEL = {cases.NOTICE: "Death notice", cases.FILE: "Judicial file",
@@ -105,7 +105,8 @@ def what_the_documents_say(case: cases.Case, held: set[str]) -> set[tuple[str, s
         if paper not in held:
             continue
         if clue.kind == cases.FILE:
-            said |= {(s.name, LABEL[cases.FILE]) for s in case.circle}
+            said |= {(s.name, LABEL[cases.FILE]) for s in case.circle
+                     if s.name in clue.text}
         elif clue.kind == cases.NOTICE:
             said.add((case.victim, LABEL[cases.NOTICE]))
         elif clue.kind == cases.ROTA:
@@ -221,14 +222,21 @@ def counted(line: str, notes: list[str]) -> str:
     about them, a count among it."""
     title, rest = line.split(": motive ", 1)
     motive, alibi = rest.removesuffix(".").split("; alibi ", 1)
-    assert motive in (*cases.MOTIVE_SHORT.values(), libworld.NONE_HELD), line
-    assert alibi == libworld.NONE_HELD or (title, f"- {alibi}.") in blocks(notes), line
+    theirs = [text for person, text in blocks(notes) if person == title]
+    assert any(text.startswith(f"- {LABEL[cases.FILE]}: ") and motive in text
+               for text in theirs), line
+    assert alibi == libworld.NONE_HELD or f"- {alibi}." in theirs, line
     return line.replace(title, "").replace(motive, "").replace(alibi, "")
 
 
 @pytest.mark.parametrize("shape", SHAPES)
 def test_the_killer_is_listed_in_the_same_shapes_as_everybody_else(shapes, shape):
-    _, world = shapes[shape]
+    assert_one_shape(shapes[shape][1])
+
+
+def assert_one_shape(world: World) -> None:
+    """For every set of documents held, every line of both listings is one
+    of the same few shapes, whoever it is about."""
     titles = [name.title for name in world.names]
     papers = sorted(held_flags(world))
     for count in range(len(papers) + 1):
@@ -268,6 +276,62 @@ def test_an_alibi_and_a_record_are_their_own_lines_under_the_person(shapes):
     assert killers == ["- Duty list: on post from 2200 to 0600.",
                        f"- Gate log: Level {case.victim_floor}, 0310, through, down. "
                        f"No return logged before 0600."]
+
+
+# --- version 3: the file names only those with a motive -----------------------------
+
+
+@pytest.fixture(scope="module")
+def ledger(tmp_path_factory):
+    """`test_cases`'s corpus with its version 3 ledger: a neighbour's old
+    dispute and a colleague's repaid loan, and nobody else with a motive."""
+    conn = _database(tmp_path_factory.mktemp("ledger"))
+    _grudges(conn)
+    yield conn
+    conn.close()
+
+
+@pytest.fixture(scope="module")
+def ledger_world(ledger) -> tuple[cases.Case, World]:
+    case = cases.generate(ledger, seed=3)
+    return case, cases.build_world(ledger, case)
+
+
+def test_with_a_ledger_notes_gives_a_motive_only_to_those_the_file_names(ledger_world):
+    case, world = ledger_world
+    every = tuple([1] * world.flags)
+
+    motives = [(person, line) for person, line in blocks(world.notes(every))
+               if line.startswith("- Judicial file: ")]
+
+    assert motives == [
+        ("Carl T. Reyes", "- Judicial file: named with the deceased in the Dispute in "
+                          "Year 190, over noise through the wall."),
+        ("Fay L. Nguyen", "- Judicial file: named with the deceased in the Ration loan "
+                          "in Year 218, over a month's rations.")]
+    assert [s.name for s in case.circle if s.motive] == ["Carl T. Reyes", "Fay L. Nguyen"]
+
+
+def test_with_a_ledger_suspects_is_the_persons_of_interest_the_file_names(ledger_world):
+    _, world = ledger_world
+    every = tuple([1] * world.flags)
+
+    suspects = world.suspects(every)
+
+    assert [line.split("; alibi ")[0] for line in suspects] == [
+        f"{NEIGHBOURS[0]}: motive Dispute in Year 190",
+        "Fay L. Nguyen: motive Ration loan in Year 218"]
+
+
+def test_with_a_ledger_every_line_is_in_the_words_of_its_document(ledger):
+    for seed in range(8):
+        world = cases.build_world(ledger, cases.generate(ledger, seed))
+
+        assert misquotes(world) == [], seed
+
+
+def test_with_a_ledger_the_killer_is_listed_in_the_same_shapes(ledger_world):
+    assert_one_shape(ledger_world[1])
 
 
 # --- the device ---------------------------------------------------------------------

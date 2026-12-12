@@ -1522,6 +1522,13 @@ every notebook line into its times, levels and claims and finds each one
 in the text of a document of its kind that names its person, over forty
 seeds of every lie shape and thirty of the shipped corpus.
 
+The motive is the file's own phrase too (`cases.motive_of`, which writes
+the file). On a version 3 corpus the file names only those with a grudge
+or a debt against the victim, citing the event, so the notebook gives a
+motive line only to them and `SUSPECTS` lists them and nobody else - the
+persons of interest as the file has them - with the event's title as the
+motive's few words.
+
 **Derived, never kept.** `cases.casebook` turns the clue table into rows
 in the image: who, what kind of line, its text, and the flag the
 document's rule already sets when it is picked up (`libworld.Note`). The

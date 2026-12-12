@@ -506,6 +506,19 @@ def _door_names(circle: list[Suspect]) -> dict[str, str | None]:
     return names
 
 
+def _ledger(case: Case) -> bool:
+    """A version 3 case: somebody's motive is an event, not their relation."""
+    return any(s.motive for s in case.circle)
+
+
+def motive_of(case: Case, s: Suspect) -> str | None:
+    """What the Judicial file says `s` had against the victim, or None if
+    it does not name them: version 1 gives everybody their relation's
+    motive, version 3 names only those with a grudge or a debt. The file
+    is written with this and the casebook repeats it."""
+    return s.motive if _ledger(case) else MOTIVES[s.how]
+
+
 def _write_premise(case: Case) -> None:
     """The death notice and the Judicial file, which every shape has."""
     victim = case.victim
@@ -518,10 +531,9 @@ def _write_premise(case: Case) -> None:
     # words, so the file narrows the circle and singles out nobody;
     # everybody had a motive in version 1, and its file is unchanged.
     circle = sorted(case.circle, key=lambda s: s.name)
-    if any(s.motive for s in circle):
-        quarrels = "; ".join(f"{s.name}, {s.motive}" for s in circle if s.motive)
-    else:
-        quarrels = "; ".join(f"{s.name} {MOTIVES[s.how]}" for s in circle)
+    sep = ", " if _ledger(case) else " "
+    quarrels = "; ".join(f"{s.name}{sep}{motive}" for s in circle
+                         if (motive := motive_of(case, s)) is not None)
     case.clues.append(Clue(
         FILE, "file",
         f"Judicial file on {victim}, persons of interest: {quarrels}.",
@@ -874,11 +886,15 @@ def casebook(case: Case, names: list[libworld.Name], emitted: list[Clue],
     notes = [libworld.Note(0, _line(notice), flag[notice.word])]
     for index, s in enumerate(case.circle, start=1):
         assert names[index].title == s.name
-        motive = MOTIVES[s.how]
-        if MOTIVE_SHORT[s.how] not in motive:
-            raise Unfair(f"the motive {MOTIVE_SHORT[s.how]!r} is not in {motive!r}")
-        notes.append(libworld.Note(index, f"{LABELS[FILE]}: {motive}", known,
-                                   libworld.MOTIVE, MOTIVE_SHORT[s.how]))
+        # Only those the file names, in the file's words; in version 3 the
+        # few words are the event it cites, which is in them.
+        motive = motive_of(case, s)
+        if motive is not None:
+            short = s.cause if _ledger(case) and s.cause else MOTIVE_SHORT[s.how]
+            if short not in motive:
+                raise Unfair(f"the motive {short!r} is not in {motive!r}")
+            notes.append(libworld.Note(index, f"{LABELS[FILE]}: {motive}", known,
+                                       libworld.MOTIVE, short))
         if s.name in alibi:
             said = alibi[s.name]
             notes.append(libworld.Note(index, _line(said), flag[said.word],
