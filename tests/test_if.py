@@ -684,6 +684,7 @@ def test_a_world_costs_the_oracle_what_it_says(merged):
     # text, 0.6 KB of tables, 0.4 KB of buffers and the editor's two keys. Still
     # the small half, by a factor of two.
     assert carried - plain < 17_500
+    # TIMEBOUND
 
 
 # --- the world, before anything is emitted ------------------------------------

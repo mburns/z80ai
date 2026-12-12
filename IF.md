@@ -140,6 +140,7 @@ the only thing it can do.
 | `SEALED[]` | which records the archive is declining — **1 byte a topic, in RAM** |
 | `ALTERED[]` | which records it is serving rewritten — **1 byte a topic, in RAM** |
 | `ACCUSED` | whether the one accusation has been made — **1 byte, in RAM** |
+| `LESSON` | whether the first changeover has been told in full — **1 byte, in RAM, only in a world with `bells`** |
 | `PWHERE[]` | where each person is now — **1 byte each, in RAM** |
 | `HEARD[]` | what each of a case's people has been asked — **1 byte a name, in RAM, only with an interview** |
 
@@ -1715,6 +1716,88 @@ carry, and is the next piece of #145. A person with no line for a question
 shrugs in the standalone game, where the merged binary asks the card.
 `ASK` of a `Person` in an authored world is unchanged: their dialogue has
 no memory.
+## The clock, said aloud
+
+```
+> time
+It is 0615. The next changeover is at 1400.
+> wait until the changeover
+Time passes.
+A bell rings through the stairwell: the changeover. Boots on the stair, and
+the Cafeteria will be full for the next hour.
+It is 1400. The next changeover is at 2200.
+> wait until 0600
+Time passes.
+Boots on the stair as Third Shift goes on and Second Shift comes off.
+It is 2200. The next changeover is at 0600.
+```
+
+(The second wait was for 0600 and stopped at the bell on the way.)
+
+The silo has had a clock since #121 and shifts and presence since #135, and a
+player could see none of it: no `TIME`, no `WAIT`, nothing that said a bell
+had rung (#161). `libtime` is the reference and `buildtime.py` the device;
+`tests/test_time.py` and `tests/test_time_fuzz.py` hold them to each other.
+
+**Two voices, kept apart.** The narrator says only what the player perceives
+and is always reliable, which fair play depends on. The Voice (#102) is a
+character, unreliable by design, and nothing in this section is its.
+
+**`TIME`** is the hour and the next changeover, off `CLOCK` through
+`TIMEOFDAY`. It is not a turn, reads no card, and runs no rule. The clock
+the game opens on has already ticked once, so the first prompt says 0615:
+that is the clock `KNOCK` reads, which is the clock `TIME` must agree with.
+
+**`WAIT`** is one turn: a rule pass and a tick, `LOOK` without the
+description. **`WAIT UNTIL`** the changeover, an hour (`0600`, any quarter) or
+a case person `is home` repeats it - the same `RULES_RUN` a step takes - and
+tests the target after every tick, so it is charged exactly what waiting turn
+by turn is. It stops early on anything that prints or moves the player, a
+bell included, the way a `GO TO` journey stops, and ends on the time line. It
+is never cheaper than the single waits, so every state it reaches is one they
+reach: the argument `GO TO` makes, and `World.explore` likewise does not
+enumerate it. `WAIT` is `LOOK` in the model; `World.step` takes `wait` and
+`wait until ...` and `tests/test_time.py` holds that every one lands in a
+state `explore(cycle=True)` found. `libplan.plan(world, wait=True)` waits for a
+shift by the changeover rather than a `look` a turn: two waits and two looks
+for a goal that wants Third Shift, against sixty-four looks.
+
+*Home* is the rota's answer, `libpresence.scheduled`: not on shift, and not in
+the Cafeteria the hour after. An errand is a hash of the person's corpus
+document, which the standalone world does not hold, and which no document a
+case can write says anything about either. A name is resolved as `GO TO`
+resolves one (`WHO_SEEK`, with `IS HOME` trimmed off the line), for the people
+in `World.names` only; one word needs the person to be known.
+
+**The bell.** On the turn a shift changes the narrator says one line about
+where the player is, derived from the room and the hour and stored nowhere:
+
+| Where | What it says |
+|---|---|
+| a landing on the stair | `Boots on the stair as Second Shift goes on and First Shift comes off.` |
+| the Cafeteria | `As Second Shift goes on, First Shift files in, and the Cafeteria fills.` |
+| a ring with doors | `Doors close along the corridor behind Second Shift; First Shift is on its way to the Cafeteria.` |
+| anywhere else | `The bell rings, and Second Shift relieves First Shift.` |
+
+The first changeover of a game says it in full instead, and the `LESSON` byte
+in the overlay records that it has, so a restore does not teach it twice.
+**It names no one.** A shift is a role; the narrator may say who is about,
+by shift, and never introduces a person - the sightings rule of #148. It is
+a print like any other, so a `GO TO` journey stops on the landing where the
+bell rang (with a real clock; `libtravel.go`, which has none, does not).
+
+**It is opt-in** (`World.bells`, `cases.BELLED`, as `sightings` is). A
+changeover falls every 32 turns, and `case7.txt`'s walkthrough is 132 turns
+long: four fall inside it, at clocks 32, 64, 96 and 128. A bell on by default
+would add four lines to a transcript pinned byte for byte, so no case turns it
+on, and doing so is a decision to regenerate that transcript. For the same
+reason the Cafeteria notice does not state meal hours yet: that is a change to
+the document text `case7.txt` prints.
+
+`TIME` and `WAIT` cost 1,430 bytes of binary on the 44-room test stair, the
+bell 522 more and one byte of overlay. `TIME` is about 3,200 instructions, a
+turn of `WAIT UNTIL` about 400, and `WAIT UNTIL THE CHANGEOVER` from the
+opening 12,000. Nothing reads the card.
 
 ## Tab finishes what you know
 

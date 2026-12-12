@@ -55,6 +55,9 @@ class Plan:
     #: Whether a route is one `go to <room>` rather than a step a room.
     #: The same turns either way (`libtravel`), and fewer commands.
     travel: bool = False
+    #: Whether waiting for a shift is `wait until the changeover` rather
+    #: than a `look` a turn. The same turns (`libtime`), fewer commands.
+    wait: bool = False
 
     def do(self, command: str) -> None:
         after = self.world.step(self.state, command)
@@ -72,15 +75,17 @@ class Plan:
 MAX_COMMANDS = 2_000
 
 
-def plan(world: World, travel: bool = False) -> list[str] | None:
+def plan(world: World, travel: bool = False,
+         wait: bool = False) -> list[str] | None:
     """A walkthrough that satisfies the goal, or None with nothing found.
 
     `explain(world)` says what could not be met. With `travel`, every route
     is a `go to` where one resolves; the default steps, which is the
-    walkthrough `case7.txt` pins and every deadline is set from.
+    walkthrough `case7.txt` pins and every deadline is set from. With
+    `wait`, a shift is waited for by the changeover, not turn by turn.
     """
     try:
-        return solve(world, travel).commands
+        return solve(world, travel, wait).commands
     except Unplannable:
         return None
 
@@ -94,9 +99,9 @@ def explain(world: World) -> str:
     return ""
 
 
-def solve(world: World, travel: bool = False) -> Plan:
+def solve(world: World, travel: bool = False, wait: bool = False) -> Plan:
     world.check()
-    p = Plan(world, world.start_state(), travel=travel)
+    p = Plan(world, world.start_state(), travel=travel, wait=wait)
     for op, arg in world.goal:
         _achieve(p, op, arg)
     # A cascade of rules takes a turn each; let it finish before judging.
@@ -151,7 +156,13 @@ def _achieve(p: Plan, op: int, arg: int) -> None:
         for _ in range(libworld.DAY):
             if w._holds_in(p.state, op, arg):
                 break
-            _look(p)
+            if p.wait and not p.state.at_terminal:
+                # The rules read the clock before it ticks, so the shift the
+                # bell brought on is read one turn after it rings.
+                p.do("wait until the changeover")
+                _look(p)
+            else:
+                _look(p)
     elif op == libworld.C_LOGGED:
         _log(p, arg)
     elif op in (libworld.C_SEALED, libworld.C_ALTERED):

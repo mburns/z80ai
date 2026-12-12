@@ -138,6 +138,13 @@ SHAPES = (AT_HOME, ON_DUTY)
 #: sees; so none opts in yet.
 SIGHTED: frozenset[str] = frozenset()
 
+#: The shapes whose worlds say the bell (`World.bells`, `libtime`): one line
+#: on the turn a shift changes, and a fuller one the first time. None opts in
+#: yet, because a changeover falls every 32 turns and `case7.txt` is 132 turns
+#: long - four changeovers inside the walkthrough that transcript pins byte
+#: for byte. Turning it on is a decision to regenerate that transcript.
+BELLED: frozenset[str] = frozenset()
+
 #: The hour the gate log puts the killer on the stair, which is the hour of
 #: death the presence shape holds every alibi against.
 HOUR_OF_DEATH = 3
@@ -812,6 +819,7 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
                                 [things[c.word] for c in emitted], flags_from)
     _check_interview(case, world)
     world.sightings = case.shape in SIGHTED
+    world.bells = case.shape in BELLED
     world.culprit = case.killer
     world.win_text = (f"There is a long silence at the door of {case.killer}. "
                       f"Then: '{GIVEAWAY[case.breaker]}' The deputy is "

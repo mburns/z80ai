@@ -94,7 +94,9 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 import libpresence
+import libtime
 import libworld
+from libtime import Bells
 from libworld import (
     DIRECTIONS,
     FULL,
@@ -395,7 +397,7 @@ class Journey(NamedTuple):
 
 
 def journey(world: World, state: _State, path: list[int],
-            clock: int | None = None) -> Journey:
+            clock: int | None = None, bells: Bells | None = None) -> Journey:
     """Walk `path` from `state`: the step moves, a rule pass each - the
     same `_settle` every turn has - stopping where a rule prints or moves
     the player. `clock` is the turn the first step's pass reads, as the
@@ -404,6 +406,9 @@ def journey(world: World, state: _State, path: list[int],
 
     The line is the first sighting in time: once a step passes anybody,
     later steps are not looked at.
+
+    With `bells` - which needs a real `clock` - a changeover on a step is a
+    print like any other: the journey stops on that landing (`libtime`).
     """
     cap, clocked = world._heat_cap(), world._clock()
     table = rows(world)
@@ -419,6 +424,8 @@ def journey(world: World, state: _State, path: list[int],
         said = []
         state = world._settle(state, cap, set(), clocked, said)
         turn += 1
+        if bells is not None and bells.ring(state.here, turn) is not None:
+            said.append((libtime.BELL, len(bells.lines) - 1))
         if step < len(path) - 1 and said:
             return Journey(state, path[:step + 1], None, True, said)
     return Journey(state, path, seen, False, said)

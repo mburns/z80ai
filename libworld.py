@@ -79,8 +79,10 @@ NONE = 0xFF
 #: Words the splitter drops between the ones that mean something, so `ASK
 #: MARNES ABOUT ALLISON` reaches the same slots as `ASK MARNES ALLISON`.
 #: `ABOUT` is also where a name before it ends and a name after it begins,
-#: which is why it is first: `buildif` gives it an id of its own.
-NOISE_WORDS: tuple[str, ...] = ("ABOUT", "THE", "A", "AN", "TO", "AT", "FOR")
+#: which is why it is first: `buildif` gives it an id of its own. `UNTIL`
+#: is the last, so that `WAIT UNTIL THE CHANGEOVER` is `WAIT CHANGEOVER`.
+NOISE_WORDS: tuple[str, ...] = ("ABOUT", "THE", "A", "AN", "TO", "AT", "FOR",
+                                "UNTIL")
 
 #: The most corpus people one world names (`World.names`). Image, not
 #: overlay - a name costs a save file nothing - but every one is a title
@@ -642,6 +644,12 @@ class World:
     #: shift, and a case whose documents were not checked against that
     #: shift could have the stair contradict them (`libtravel`).
     sightings: bool = False
+    #: Whether the narrator says the bell rang: one line on the turn a shift
+    #: changes, and a fuller one the first time (`libtime`). Off unless the
+    #: world opts in, because a changeover falls every 32 turns and a
+    #: transcript pinned byte for byte would grow a line at each. Costs one
+    #: overlay byte, which records that the lesson was given.
+    bells: bool = False
     #: What `NOTES` and `SUSPECTS` can say, grouped by `Note.who` (see
     #: `Note`). Image: derived at build time from a case's clue table, and
     #: shown by the flags its documents set, so not in `stamp` either.
@@ -1280,6 +1288,7 @@ class World:
                 + 3                            # CLOCK, 16 bits in a 24-bit cell
                 + 2 * max(1, len(self.topics))  # SEALED, ALTERED
                 + 1                            # ACCUSED
+                + int(self.bells)              # LESSON
                 + max(1, len(self.people))     # PWHERE
                 + self.heard_bytes)            # HEARD
 
@@ -1635,6 +1644,10 @@ class World:
             if reply is None or reply.after is None:
                 return None
             return self._settle(reply.after, self._heat_cap(), set(), self._clock())
+        if words[0].upper() == "WAIT":
+            # The same turns as `look` repeated: `explore` has them.
+            import libtime  # libtime imports this module
+            return libtime.wait_state(self, state, command)
         return self._accuse_by_name(state, command, moves)
 
     def _accuse_by_name(self, state: _State, command: str,
