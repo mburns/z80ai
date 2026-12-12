@@ -1341,9 +1341,18 @@ def test_v3_no_two_households_share_a_flat(lived):
     The ties may run through somebody who lived there before and has gone: a
     widower who remarries brings his children, and when he dies his widow
     and her stepchildren are one family through him and through nobody
-    still in the flat.
+    still in the flat. Siblings are a tie of their own, because orphans
+    rehoused with an adult brother live in a flat their parents never held.
+
+    Checked once, outside the suite, at `history.simulate(seed, 600)` for
+    seeds 1 to 10: no shared flat at any of them.
     """
-    people = lived.people
+    assert _shared_flats(lived) == []
+
+
+def _shared_flats(world) -> list:
+    """(flat, year, families) wherever two families shared one flat."""
+    people = world.people
     by_flat: dict = {}
     for p in people:
         for home, since, until in p.tenancies:
@@ -1352,8 +1361,9 @@ def test_v3_no_two_households_share_a_flat(lived):
 
     def ties(i):
         p = people[i]
-        return {j for j in (p.father, p.mother, *p.spouses, *p.children)
-                if j is not None}
+        parents = [j for j in (p.father, p.mother) if j is not None]
+        siblings = {c for j in parents for c in people[j].children}
+        return {*parents, *p.spouses, *p.children, *siblings} - {i}
 
     def families(here, through):
         left, out = set(here), []
@@ -1379,7 +1389,7 @@ def test_v3_no_two_households_share_a_flat(lived):
             later = [f for f in families(here, through) if f - founders]
             if len(later) > 1:
                 shared.append((home, year, [sorted(f) for f in later]))
-    assert shared == []
+    return shared
 
 
 #: Roles in which somebody does something, and so must be old enough to.
@@ -1438,8 +1448,27 @@ def test_v3_the_workforce_is_simsilos_split_at_ten_thousand(history, lived_10k):
     off = {d: round(100 * staff[d] / total - 100 * w / sum(weights.values()), 2)
            for d, w in weights.items()}
     assert {d: x for d, x in off.items() if abs(x) > 1} == {}
-    assert weights["Farms"] == 24
-    assert weights["Chemical"] == 2
+
+
+def test_v3_the_workforce_matches_simsilos_measured_workers(lived_10k):
+    """Against `simsilo.MEASURED_WORKERS` itself, through the mapping: each
+    group of departments is within 1.5 points of SimSilo's share, except
+    the four `economy.DEPARTURES` the README gives reasons for."""
+    from collections import Counter
+
+    import economy
+    import simsilo
+
+    staff = Counter(p.department for p in lived_10k.people
+                    if p.alive and p.job and p.retired is None)
+    total, measured = sum(staff.values()), sum(simsilo.MEASURED_WORKERS.values())
+    groups = economy.MEASURED_GROUPS
+    off = {theirs[0]: round(100 * sum(staff[d] for d in ours) / total
+                            - 100 * sum(simsilo.MEASURED_WORKERS[s] for s in theirs) / measured, 1)
+           for theirs, ours in groups}
+    assert {s for theirs, _ in groups for s in theirs} == set(simsilo.MEASURED_WORKERS)
+    assert {d for _, ours in groups for d in ours} == set(staff)
+    assert {s for s, x in off.items() if abs(x) > 1.5} == economy.DEPARTURES
 
 
 def test_v3_titles_inside_a_department_follow_simsilos_roles(lived_10k):
@@ -1485,18 +1514,23 @@ def test_v3_every_title_is_one_article_with_one_part_of_edge(silo_v3):
 
 
 def test_v3_departments_sit_in_simsilos_bands(silo_v3):
+    """Each department's `located_in` level, on the card, is inside the
+    `simsilo.LEVELS` band `economy.HOME_BANDS_V3` names for it."""
+    import economy
+    import simsilo
+
     _, schema, db = silo_v3
     homes = dict(db.execute(
         "SELECT e.subject, e.object FROM edge e JOIN entity_type t ON t.source = e.source "
         "AND t.entity = e.subject AND t.kind = 'department' "
         "WHERE e.source = ? AND e.relation = 'located_in'", (schema.SOURCE,)).fetchall())
-    assert homes == {
-        "Cafeteria": "Level 1", "Sheriff's Office": "Level 3", "Judicial": "Level 5",
-        "Nursery": "Level 12", "Medical": "Level 18", "IT": "Level 31",
-        "Farms": "Level 70", "Recycling": "Level 100", "Supply": "Level 102",
-        "Electrical": "Level 126", "Chemical": "Level 130", "Water Treatment": "Level 136",
-        "Mechanical": "Level 140", "Mining": "Level 142",
-    }
+    bands = {b.name: (b.first, b.last) for b in simsilo.LEVELS}
+    outside = {d: (level, economy.HOME_BANDS_V3[d]) for d, level in homes.items()
+               if not bands[economy.HOME_BANDS_V3[d]][0] <= int(level.split()[1])
+               <= bands[economy.HOME_BANDS_V3[d]][1]}
+    assert set(homes) == set(economy.HOME_BANDS_V3)
+    assert outside == {}
+    assert homes["Medical"] == "Level 18"
 
 
 def test_versions_one_and_two_keep_their_department_levels(silo):

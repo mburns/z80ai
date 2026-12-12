@@ -157,16 +157,22 @@ COMING_OF_AGE = 18
 #: A widow or widower with no child at home moves out with this chance.
 WIDOW_MOVES = 0.5
 
-#: Share of the working staff by department. SimSilo's measured workers
-#: (`simsilo.MEASURED_WORKERS`, 3,786 of them), mapped onto the fourteen
-#: departments the card and the classifier already know:
+#: Share of the working staff by department, planned: these are the
+#: weights, and every department is hired to within 0.02 points of them at
+#: 10,000 (README.md, "Jobs and levels, after SimSilo"). The figures they
+#: come from are SimSilo's measured workers (`simsilo.MEASURED_WORKERS`,
+#: 3,786 of them, as percentages), except supply's 6.6, which is the 250
+#: its `roles.toml` plans, since SimSilo measures supply inside processing.
+#: Mapped onto the fourteen departments the card and the classifier
+#: already know (`economy.MEASURED_GROUPS`):
 #:
 #:   Farms 24: farms 24.5 + animals 2.1, less what Mining takes.
 #:   Mechanical 12 + Electrical 8 + Water Treatment 3.5: maintenance 19.9,
 #:   with the pump and plumbing shops counted as Water Treatment.
 #:   Supply 12: porters 6.5 + supply 6.6, less the recycler.
 #:   Nursery 10: education 10.6.
-#:   Cafeteria 7: kitchens 8.1 and food processing, less preserving.
+#:   Cafeteria 7: kitchens 8.1 and food processing, less processing's
+#:   chemistry, which is Chemical's.
 #:   Recycling 6: sanitation 6.4 and the recycler.
 #:   IT 5 + Judicial 3: admin 11.9.
 #:   Medical 3.5 and Sheriff 1, as SimSilo has them.

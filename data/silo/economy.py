@@ -62,14 +62,55 @@ DEPARTMENTS_V3: dict[str, tuple[int, tuple[str, ...]]] = {
     for dept, (home, jobs) in DEPARTMENTS.items()
 }
 
+#: department -> the `simsilo.LEVELS` band its version 3 home level is in.
+#: Recycling and Supply share SimSilo's Supply band (94-107), whose
+#: contents put recycling at 100-101 and the warehouse at 102-107; the
+#: Nursery's band is Residential A, which holds the school; Electrical's is
+#: the Lower Cistern, with its substation.
+HOME_BANDS_V3: dict[str, str] = {
+    "Cafeteria": "Top", "Sheriff's Office": "Top", "Judicial": "Administration",
+    "Nursery": "Residential A", "Medical": "Hospital", "IT": "IT", "Farms": "Farms Lower",
+    "Recycling": "Supply", "Supply": "Supply", "Electrical": "Lower Cistern",
+    "Chemical": "Mechanical Upper", "Water Treatment": "Mechanical Core",
+    "Mechanical": "Mechanical Core", "Mining": "Deep",
+}
+
+#: SimSilo's measured departments (`simsilo.MEASURED_WORKERS`) -> the
+#: version 3 departments that do that work. Each row is a group, because
+#: SimSilo's maintenance is three departments here and its farms and
+#: animals are one.
+MEASURED_GROUPS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("farms", "animals"), ("Farms",)),
+    (("maintenance",), ("Mechanical", "Electrical", "Water Treatment")),
+    (("kitchens", "processing", "porters"), ("Cafeteria", "Chemical", "Supply")),
+    (("admin",), ("IT", "Judicial")),
+    (("education",), ("Nursery",)),
+    (("sanitation",), ("Recycling",)),
+    (("medical",), ("Medical",)),
+    (("mine",), ("Mining",)),
+    (("sheriff",), ("Sheriff's Office",)),
+)
+#: The groups whose version 3 share departs from SimSilo's on purpose; see
+#: `history.DEPARTMENT_WEIGHTS`. Mining is kept at 3 for a crew and takes
+#: its 2.2 points from Farms; admin's offices are 8 rather than 11.9; and
+#: maintenance's three come to 23.5 with the pump and plumbing shops.
+DEPARTURES: frozenset[str] = frozenset({"mine", "farms", "admin", "maintenance"})
+
 #: The draw weight of a title within its department; anything absent is 1.
-#: Set so the shares inside a department are SimSilo's:
+#: The weights set the planned shares below; what one run hires is
+#: measured in README.md ("Jobs and levels, after SimSilo"), 47.8%, 9.9%,
+#: 79.1% and 74.5% at seed 18. SimSilo's figures are its measured workers
+#: (`MEASURED_WORKERS`) except where said:
 #:
 #:   Supply: the porters (Runner, Porter, Freight Dispatcher, Landing Keeper)
-#:   are 10 of 20, as SimSilo has 245 porters to 250 in supply.
-#:   Farms: the four animal titles are 4 of 50, SimSilo's 81 to 926.
-#:   Cafeteria: the kitchen titles are 9 of 12, the rest is food processing.
-#:   Recycling: sanitation is 15 of 19, the rest is the recycler.
+#:   are planned at 10 of 20, as SimSilo measures 245 porters against the
+#:   250 its `roles.toml` puts in supply (a headcount, not a measurement).
+#:   Farms: the four animal titles are planned at 4 of 50, SimSilo's
+#:   measured 81 animal workers to 926 on the farms.
+#:   Cafeteria: the kitchen titles are planned at 9 of 12, the rest is food
+#:   processing (SimSilo's 305 in kitchens against 201 in processing).
+#:   Recycling: sanitation is planned at 15 of 19, the rest is the recycler
+#:   (SimSilo's 244 in sanitation; the recycler is a single role).
 #:
 #: Capped titles (`generate.TITLE_CAPS`) are appointed, not drawn, so a
 #: weight on one would mean nothing.

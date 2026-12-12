@@ -2883,13 +2883,15 @@ python data/silo/cases.py --db silo3.db --seeds 100 --motive-report   # the moti
 
 The first made 100 cases from 100 seeds, none refused. The circle is 4.6
 suspects (4 to 6), against 4.9 in version 1 and 5.3 in version 2, and the
-spouse did it 12% of the time. That is with SimSilo's jobs and the
-generator as #135 left it; the same generator on the corpus before
-SimSilo's jobs says 4.6 and 7% (it was 5% before #135). The rise held up
-when checked: over 200 seeds it is 12% against 8%, and on a second corpus,
-seed 1, 18% against 14%. Four points at both corpora, with the corpus
-itself worth six, and no cause found yet: it is flagged rather than tuned.
-Retirees are left out of the colleague tier, because they keep a department
+spouse did it 12% of the time, against 7% for the same generator on the
+corpus before SimSilo's jobs (5% before #135). That gap is the corpus, not
+the change. The case seeds all draw from one pool of about a hundred
+victims, the last year's dead, and the share of them with a living spouse
+runs from 39% to 60% between corpora. Over twelve corpora of 200 cases
+each, the spouse did it 11.3% of the time with SimSilo's jobs (7.0 to
+17.5%) and 10.4% without, a paired difference of +0.9 ± 0.7 points, which
+is not significant. Seeds 18 and 1 happen to be the two largest
+differences in that set. Retirees are left out of the colleague tier, because they keep a department
 and shift on the record without working them. They can still be suspects as
 a spouse, a housemate or a neighbour.
 

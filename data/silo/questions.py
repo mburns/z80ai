@@ -133,7 +133,7 @@ def load(db: sqlite3.Connection) -> Archive:
                          (f"{SOURCE}.demography",)).fetchone()
     # A file written before versions existed has no row, and is version 1.
     a.demography = int(version[0]) if version else 1
-    numeric ={"born": a.born, "died": a.died, "generation": a.generation}
+    numeric = {"born": a.born, "died": a.died, "generation": a.generation}
     textual = {"father": a.father, "mother": a.mother, "department": a.department,
                "occupation": a.job, "shift": a.shift, "address": a.address,
                "birth_level": a.birth_level, "class": a.school, "crew": a.crew,
