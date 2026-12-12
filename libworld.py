@@ -37,6 +37,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+import libnames
+
 #: The directions a room can lead in, in table order. Six is what a silo needs
 #: - four around, two along the stair - and each is one byte in a room's row,
 #: so adding a seventh costs every room a byte whether it leads anywhere.
@@ -71,6 +73,23 @@ CARRIED = 0xFE
 #: bounds rooms and this bounds the two optional fields of a line, which are
 #: the only bytes in any table that are allowed to be absent.
 NONE = 0xFF
+
+#: Words the splitter drops between the ones that mean something, so `ASK
+#: MARNES ABOUT ALLISON` reaches the same slots as `ASK MARNES ALLISON`.
+#: `ABOUT` is also where a name before it ends and a name after it begins,
+#: which is why it is first: `buildif` gives it an id of its own.
+NOISE_WORDS: tuple[str, ...] = ("ABOUT", "THE", "A", "AN", "TO", "AT", "FOR")
+
+#: The most corpus people one world names (`World.names`). Image, not
+#: overlay - a name costs a save file nothing - but every one is a title
+#: the resolver normalises on every name typed, so it is bounded.
+MAX_NAMES = 32
+
+#: How many people a tie question lists before it says "or somebody else".
+MAX_TIE = 4
+
+#: How well a typed name fits a title: the whole name, or one word of it.
+FULL, PART = 2, 1
 
 
 @dataclass
@@ -214,6 +233,91 @@ class Door:
     #: `None` is an empty flat: nobody answers. A door that can be asked is
     #: how ten thousand people on the card become people who talk.
     subject: str | None = None
+
+
+@dataclass
+class Name:
+    """A corpus person the world can be told about by name, and where they
+    live. Image, never overlay: nothing about a name changes.
+
+    A name typed whole - `Lisa V. Morris`, or `Lisa Morris` for a title of
+    that shape - resolves from anywhere. One word of it, `Morris`, resolves
+    only once the player has met them (stands where their door is) or read
+    about them (one of `flags` is set; a case sets the flag a document
+    raises when it is picked up). No flags means known from the start. So
+    "the people the player knows" is derived from the overlay the game
+    already keeps, and costs it nothing.
+
+    The household on every door in the room the player stands in is
+    resolved the same way and needs no row here: those are the names beside
+    the doors, which is what meeting somebody means on a ring.
+    """
+
+    title: str
+    #: Index into `World.doors`: where they live, and so where `KNOCK`,
+    #: `ASK` and `ACCUSE` reach them. None for somebody with no flat.
+    door: int | None = None
+    flags: tuple[int, ...] = ()
+
+
+class Who(NamedTuple):
+    """A typed name resolved: the title, and their door (index into
+    `World.doors`) or None."""
+
+    title: str
+    door: int | None
+
+
+def name_words(text: str) -> list[str]:
+    """`libnames.normalize`'s words: what the device compares, word by word."""
+    key = libnames.normalize(text)
+    return key.split(" ") if key else []
+
+
+def match_name(title: str, typed: str) -> int:
+    """`FULL` if `typed` is the whole title - or `First Last` of `First M.
+    Last` - `PART` if it is one word and the title's first or last, else 0.
+    `WHO_MATCH` on the device, which `tests/test_names_as_nouns.py` holds
+    to this."""
+    t, p = name_words(title), name_words(typed)
+    if not p:
+        return 0
+    if p == t or (len(t) == 3 and len(t[1]) == 1 and p == [t[0], t[2]]):
+        return FULL
+    if len(p) == 1 and len(t) >= 2 and p[0] in (t[0], t[-1]):
+        return PART
+    return 0
+
+
+def phrase_of(line: str, part: int) -> str:
+    """The name a command holds, normalised: everything after the verb up
+    to `ABOUT` (part 0), or after it (part 1). Leading noise words are
+    dropped - `GO TO MORRIS`, `ASK THE MORRIS` - and the rest kept, since a
+    middle initial can be `A`. `WHO_PHRASE` on the device."""
+    kept: list[str] = []
+    current = 0
+    for word in [w.upper() for w in line.split()][1:]:
+        if word == "ABOUT":
+            if current == 0:
+                current = 1
+                if part == 0:
+                    break
+                kept = []
+            continue
+        if word in NOISE_WORDS and not kept:
+            continue
+        if current == part:
+            kept.append(word)
+    return libnames.normalize(" ".join(kept))
+
+
+def tie_question(typed: str, titles: list[str], count: int) -> str:
+    """What the device asks when a name fits more than one person: the
+    first `MAX_TIE` of them, and "or somebody else" past that."""
+    asked = " ".join(w.capitalize() for w in name_words(typed))
+    if count > len(titles):
+        return f"Which {asked}: {', '.join(titles)} or somebody else?"
+    return f"Which {asked}: {', '.join(titles[:-1])} or {titles[-1]}?"
 
 
 #: Condition opcodes. Every condition in a rule must hold, which is the point:
@@ -404,6 +508,57 @@ class World:
     win_text: str = "That is the whole of it, and nobody in the room says otherwise."
     lose_text: str = ("The deputy shakes his head. You had one accusation, and "
                       "that was it.")
+    #: Corpus people the world can be told about by name (see `Name`). Not
+    #: in `stamp`: a name is image, and adding one moves no overlay byte.
+    names: list[Name] = field(default_factory=list)
+
+    def knows(self, name: Name, here: int, flags: tuple[int, ...]) -> bool:
+        """Whether one word of `name` is enough: met, or read about."""
+        if name.door is not None and self.doors[name.door].room == here:
+            return True
+        return not name.flags or any(flags[f] for f in name.flags)
+
+    def resolve(self, typed: str, here: int,
+                flags: tuple[int, ...]) -> tuple[int, list[Who]]:
+        """Who a typed name means, standing in `here` with `flags` set: how
+        many people it fits, and the first `MAX_TIE` of them.
+
+        The households on this room's doors come first, then `names`; a
+        whole-name fit beats a one-word fit; one person found twice - on a
+        door and in `names` - counts once. `WHO_FIND` on the device, and
+        the order it lists a tie in.
+        """
+        candidates: list[tuple[int, Who]] = []
+        for index, door in enumerate(self.doors):
+            if door.room == here and door.subject is not None:
+                kind = match_name(door.subject, typed)
+                if kind:
+                    candidates.append((kind, Who(door.subject, index)))
+        for name in self.names:
+            kind = match_name(name.title, typed)
+            if kind == PART and not self.knows(name, here, flags):
+                continue
+            if kind:
+                candidates.append((kind, Who(name.title, name.door)))
+        best = max((kind for kind, _ in candidates), default=0)
+        found: list[Who] = []
+        count = 0
+        for kind, who in candidates:
+            if kind != best or any(f.title.upper() == who.title.upper()
+                                   for f in found):
+                continue
+            if len(found) < MAX_TIE:
+                found.append(who)
+            count = min(255, count + 1)
+        return count, found
+
+    def where_said(self, who: Who) -> str:
+        """What the device says of somebody whose door is not here."""
+        if who.door is None:
+            return f"Nobody can tell you where {who.title} lives."
+        door = self.doors[who.door]
+        return (f"{who.title} lives at {door.name.upper()}, "
+                f"{self.rooms[door.room].name}.")
 
     @property
     def stamp(self) -> int:
@@ -526,6 +681,7 @@ class World:
         self._check_topics()
         self._check_lines()
         self._check_doors(set(names) | {p.name.upper() for p in self.people})
+        self._check_name_list()
         self._check_case()
         self._check_rules()
 
@@ -533,6 +689,31 @@ class World:
             if op not in CONDITION_NAMES:
                 raise ValueError(f"the goal has no condition {op}")
             self._check_arg(-1, CONDITION_NAMES[op], op, arg)
+
+    def _check_name_list(self) -> None:
+        """Bounded, one row a person, a door that exists, flags in range."""
+        if len(self.names) > MAX_NAMES:
+            raise ValueError(f"{len(self.names)} names, and a world holds at "
+                             f"most {MAX_NAMES}: each is normalised on every "
+                             f"name typed")
+        seen: set[str] = set()
+        for name in self.names:
+            if not name_words(name.title) or len(name.title) > MAX_INPUT_LEN:
+                raise ValueError(f"name {name.title!r} has no letters or is "
+                                 f"longer than {MAX_INPUT_LEN}")
+            if name.title.upper() in seen:
+                raise ValueError(f"{name.title!r} is named twice")
+            seen.add(name.title.upper())
+            if name.door is not None and not 0 <= name.door < len(self.doors):
+                raise ValueError(f"{name.title!r} lives behind door "
+                                 f"{name.door}, which does not exist")
+            if len(name.flags) > 255:
+                raise ValueError(f"{name.title!r} is read about in "
+                                 f"{len(name.flags)} flags, and that is a byte")
+            for flag in name.flags:
+                if not 0 <= flag < self.flags:
+                    raise ValueError(f"{name.title!r} is known by flag {flag}, "
+                                     f"and the world reserves {self.flags}")
 
     def _check_people(self, thing_names: set[str]) -> None:
         """Rooms that exist, names that are one person's and nobody else's."""
@@ -1163,7 +1344,31 @@ class World:
         """
         moves = dict(self._moves(state, self._heat_cap(), set(), set(),
                                  self._clock(), self._logged_cap()))
-        return moves.get(command)
+        if command in moves:
+            return moves[command]
+        return self._accuse_by_name(state, command)
+
+    def _accuse_by_name(self, state: _State, command: str) -> _State | None:
+        """`accuse <name>`, which `explore` does not enumerate - a name is
+        another way of saying a door it already follows - but which `step`
+        must take, so a walkthrough or a player that names somebody is held
+        to the same model. Legal where the device would act: one person,
+        whose door is in this room. Guilty if the person is the culprit, so
+        at the culprit's door it is the door's accusation exactly."""
+        words = command.split()
+        if (len(words) < 2 or words[0].upper() != "ACCUSE"
+                or self.culprit is None or state.accused):
+            return None
+        count, found = self.resolve(phrase_of(command, 0), state.here,
+                                    state.flags)
+        if count != 1 or found[0].door is None \
+                or self.doors[found[0].door].room != state.here:
+            return None
+        assert self.won is not None and self.lost is not None
+        guilty = found[0].title.upper() == self.culprit.upper()
+        flag = self.won if guilty else self.lost
+        changed = state._replace(accused=1, flags=_set(state.flags, flag, 1))
+        return self._settle(changed, self._heat_cap(), set(), self._clock())
 
     def satisfied(self, state: _State, conditions: list[tuple[int, int]]) -> bool:
         """Whether every condition holds in `state`."""

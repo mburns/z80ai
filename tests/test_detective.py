@@ -83,6 +83,25 @@ def test_a_wrong_accusation_loses_and_names_who_was_accused(world, case):
     assert run.accused == "Beth K. Moore"
 
 
+def test_the_killer_accused_by_name_at_their_door_is_the_same_win(world, case):
+    """What the manual now teaches: a name, not an address. The whole name
+    and the surname alone - every document has been read by the end of the
+    walkthrough - win exactly as the door does."""
+    for name in ("dana p. ortiz", "dana ortiz", "ortiz"):
+        run = _play(world, [*case.walkthrough[:-1], f"accuse {name}"])
+
+        assert run.verdict == "solved", name
+        assert run.accused == "Dana P. Ortiz"
+        assert run.unmatched == []
+
+
+def test_knocking_on_a_name_from_anywhere_says_where_they_live(world):
+    run = _play(world, ["knock dana p. ortiz"], max_turns=1)
+
+    assert run.unmatched == []
+    assert "Dana P. Ortiz lives at " in run.transcript
+
+
 def test_the_deadline_ends_a_run_that_never_accuses(world):
     run = _play(world, ["look"] * 100, max_turns=100)
 

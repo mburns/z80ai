@@ -78,7 +78,8 @@ def emit_lookup(b: EZ80Builder, num_names: int, num_edges: int,
                 forward_at: int, labels: list[str],
                 handle_label: str = "NAMH", buffer_label: str = "IOBUF",
                 seekoff_label: str = "SEEKOFF",
-                notice_label: str | None = None) -> None:
+                notice_label: str | None = None,
+                resolve_label: str | None = None) -> None:
     """Emit `NM_TRY` and everything under it.
 
     `NM_TRY` reads the line in `INPBUF`: carry set means it was a `LOOKUP`
@@ -92,6 +93,11 @@ def emit_lookup(b: EZ80Builder, num_names: int, num_edges: int,
     attention and log apply to a lookup exactly as to a question. A nonzero
     return means the archive said something instead, and the record is not
     printed.
+
+    `resolve_label`, when given, is called first with the line in `INPBUF`:
+    A = 1 means it has hashed a whole title the world made of what was
+    typed (`buildwho.emit_lookup_hook`), 2 that it asked a tie back and the
+    lookup is over, 0 that the line is hashed as typed.
     """
     # --- NM_TRY --------------------------------------------------------------
     b.label("NM_TRY")
@@ -125,7 +131,14 @@ def emit_lookup(b: EZ80Builder, num_names: int, num_edges: int,
     b.ld_a_mem_label("INPLEN")
     b.cp_n(len(WORD) + 2)
     b.jr_c("NMT_WHOM")                # LOOKUP and a space
+    if resolve_label is not None:
+        b.call(resolve_label)
+        b.cp_n(2)
+        b.jr_z("NMT_ASKED")
+        b.or_a()
+        b.jr_nz("NMT_HASHED")
     b.call("NM_HASH")
+    b.label("NMT_HASHED")
     b.call("NM_FIND")
     b.jr_c("NMT_NONE")
     b.call("NM_ANSWER")
@@ -145,6 +158,7 @@ def emit_lookup(b: EZ80Builder, num_names: int, num_edges: int,
     b.ld_hl_label("MSGNONAME")
     b.call("PRSTR")
     b.call("PRNL")
+    b.label("NMT_ASKED")
     b.scf()
     b.ret()
 

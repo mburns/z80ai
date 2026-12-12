@@ -673,9 +673,10 @@ def test_a_world_costs_the_oracle_what_it_says(merged):
     plain = len(buildwikibin.build(600).code)
     carried = len(buildwikibin.build(600, world=world).code)
     # 4,434 before save and restore and the log; 5,512 with them; 6,117
-    # with the Voice and the accusation. Still the small half, by a factor
-    # of six.
-    assert carried - plain < 7_000
+    # with the Voice and the accusation; 9,567 with names as nouns and HELP
+    # (#144) - 1.7 KB of resolver, 0.7 KB of manual and 0.5 KB of buffers.
+    # Still the small half, by a factor of four.
+    assert carried - plain < 10_000
 
 
 # --- the world, before anything is emitted ------------------------------------

@@ -645,6 +645,7 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
         world.rules.append(Rule(when=[(libworld.C_HAVE, thing)],
                                 then=[(libworld.A_SET, flag, 0)]))
 
+    world.names = _names(world, case, emitted, found)
     world.culprit = case.killer
     world.win_text = (f"There is a long silence at the door of {case.killer}. "
                       f"Then: '{GIVEAWAY[case.breaker]}' The deputy is "
@@ -675,6 +676,25 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
         raise Unfair("the deadline cut the walkthrough: "
                      + libplan.explain(world))
     return world
+
+
+def _names(world: World, case: Case, emitted: list[Clue],
+           found: list[int]) -> list[libworld.Name]:
+    """The victim and the circle, by name: each with the door of their flat
+    and the found-flags of the documents that name them - so `knock morris`
+    works once a document saying Morris has been picked up, and `accuse
+    lisa morris` at her door is `accuse 1000a`. Nothing per person is
+    stored that the overlay did not already hold."""
+    doors = {_door_flat(world, door): index
+             for index, door in enumerate(world.doors)}
+    flats = {s.name: s.flat for s in case.circle}
+    flats[case.victim] = case.victim_flat
+    return [libworld.Name(
+        title, door=doors.get(flat) if flat is not None else None,
+        flags=tuple(flag for clue, flag in zip(emitted, found, strict=True)
+                    if title in clue.text))
+        for title, flat in [(case.victim, case.victim_flat),
+                            *((s.name, s.flat) for s in case.circle)]]
 
 
 def _room_for(rooms: dict[str, int], place: str) -> str:
