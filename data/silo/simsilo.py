@@ -169,6 +169,7 @@ class Asset:
     units_per: str
     wear: float
     hours: float
+    repair_gain: float
     parts: tuple[tuple[str, float], ...]
     parts_bill: tuple[tuple[str, float], ...]
     repaired_by: str
@@ -323,6 +324,30 @@ class Stair:
     shift_window_h: float
     crowd_alpha: float
     crowd_beta: float
+
+
+@dataclass(frozen=True)
+class Silo:
+    """Scalars from data/silo.toml that issue #138 cites: labour, the shops, incidents, power.
+
+    The diet's kcal is `DIET.kcal_per_person_day`; injury and fatal shares are in
+    `INJURY_TYPES`; stores, freight, and the stair have their own tables."""
+
+    shift_hours: float  # data/silo.toml [labor] shift_hours
+    days_per_week: float  # data/silo.toml [labor] days_per_week
+    parts_share: float  # data/silo.toml [labor] parts_share
+    maintenance_floor_share: float  # data/silo.toml [labor] maintenance_floor_share
+    apprentice_age: float  # data/silo.toml [labor] apprentice_age
+    apprentice_hours: float  # data/silo.toml [labor] apprentice_hours
+    farm_h_per_ha_day: float  # data/silo.toml [labor.workload] farm_h_per_ha_day
+    animal_h_per_t_feed: float  # data/silo.toml [labor.workload] animal_h_per_t_feed
+    parts_stock_days: float  # data/silo.toml [materials] parts_stock_days
+    incidents_per_year: float  # data/silo.toml [storyteller] incidents_per_year
+    rockfall_casualties: int  # data/silo.toml [storyteller] rockfall_casualties
+    fire_casualties: int  # data/silo.toml [storyteller] fire_casualties
+    generator_mw: float  # data/silo.toml [power] capacity_mw
+    domestic_w_per_person: float  # data/silo.toml [power] domestic_w_per_person
+    residential_m2_per_person: float  # data/silo.toml [layout] residential_m2_per_person
 
 
 # data/crops.toml [[crops]]
@@ -1877,6 +1902,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.15,
         hours=25000.0,
+        repair_gain=2.0,
         parts=(
             ("Lubricant", 300.0),
             ("Steel", 20000.0),
@@ -1906,6 +1932,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.05,
         hours=3000.0,
+        repair_gain=2.0,
         parts=(("Steel", 3000.0), ("Electronics", 100.0)),
         parts_bill=(
             ("ball_bearings", 1.0),
@@ -1925,6 +1952,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="farm_m2",
         wear=0.12,
         hours=0.02,
+        repair_gain=2.0,
         parts=(
             ("Electronics", 0.02),
             ("Aluminum", 0.03),
@@ -1949,6 +1977,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="farm_m2",
         wear=0.1,
         hours=0.01,
+        repair_gain=2.0,
         parts=(("Steel", 0.003), ("Glass", 0.004), ("Timber", 0.002), ("Plastic", 0.002)),
         parts_bill=(
             ("pipe_and_fittings", 0.01),
@@ -1967,6 +1996,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=1500.0,
+        repair_gain=2.0,
         parts=(("Lubricant", 30.0), ("Refrigerant", 200.0), ("Steel", 1000.0), ("Copper", 300.0)),
         parts_bill=(
             ("ball_bearings", 2.0),
@@ -1988,6 +2018,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.08,
         hours=400.0,
+        repair_gain=2.0,
         parts=(("Lubricant", 10.0), ("Steel", 150.0), ("Copper", 50.0)),
         parts_bill=(
             ("bronze_bushings", 2.0),
@@ -2006,6 +2037,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.2,
         hours=900.0,
+        repair_gain=2.0,
         parts=(("Lubricant", 20.0), ("Steel", 700.0), ("Copper", 100.0)),
         parts_bill=(
             ("ball_bearings", 1.5),
@@ -2026,6 +2058,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.12,
         hours=400.0,
+        repair_gain=2.0,
         parts=(("Lubricant", 10.0), ("Steel", 250.0), ("Copper", 50.0)),
         parts_bill=(
             ("ball_bearings", 1.0),
@@ -2045,6 +2078,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=6000.0,
+        repair_gain=2.0,
         parts=(("Steel", 2000.0), ("Glass", 500.0), ("Plastic", 200.0)),
         parts_bill=(
             ("valves_and_taps", 20.0),
@@ -2064,6 +2098,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=7500.0,
+        repair_gain=2.0,
         parts=(("Steel", 2500.0), ("Glass", 300.0), ("Plastic", 300.0)),
         parts_bill=(
             ("valves_and_taps", 20.0),
@@ -2083,6 +2118,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=2000.0,
+        repair_gain=2.0,
         parts=(("Steel", 500.0),),
         parts_bill=(
             ("bronze_bushings", 4.0),
@@ -2101,6 +2137,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.15,
         hours=10000.0,
+        repair_gain=2.0,
         parts=(("Steel", 2000.0), ("Glass", 1500.0), ("Plastic", 500.0)),
         parts_bill=(
             ("pipe_and_fittings", 100.0),
@@ -2121,6 +2158,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=10000.0,
+        repair_gain=2.0,
         parts=(("Lubricant", 50.0), ("Steel", 5000.0)),
         parts_bill=(
             ("ball_bearings", 6.0),
@@ -2140,6 +2178,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=4000.0,
+        repair_gain=2.0,
         parts=(("Electronics", 200.0), ("Steel", 500.0)),
         parts_bill=(("passives", 200.0), ("semiconductors_and_boards", 2.0), ("lenses", 1.0)),
         repaired_by="machine_shop",
@@ -2153,6 +2192,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=3000.0,
+        repair_gain=2.0,
         parts=(("Lubricant", 15.0), ("Steel", 1000.0)),
         parts_bill=(("bolts_nuts_washers", 60.0), ("ball_bearings", 1.0)),
         repaired_by="machine_shop",
@@ -2166,6 +2206,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=3000.0,
+        repair_gain=2.0,
         parts=(("Lubricant", 15.0), ("Steel", 800.0), ("Copper", 300.0)),
         parts_bill=(("bolts_nuts_washers", 60.0), ("transformers_relays_contactors", 2.0)),
         repaired_by="machine_shop",
@@ -2179,6 +2220,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=3000.0,
+        repair_gain=2.0,
         parts=(("Steel", 800.0), ("Glass", 300.0)),
         parts_bill=(
             ("pipe_and_fittings", 20.0),
@@ -2196,6 +2238,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=2000.0,
+        repair_gain=2.0,
         parts=(("Steel", 500.0), ("Copper", 200.0), ("Glass", 200.0)),
         parts_bill=(
             ("pipe_and_fittings", 20.0),
@@ -2214,6 +2257,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=2000.0,
+        repair_gain=2.0,
         parts=(("Timber", 500.0), ("Steel", 100.0)),
         parts_bill=(("hurd_board", 20.0), ("screws_rivets_pins_keys", 200.0)),
         repaired_by="machine_shop",
@@ -2227,6 +2271,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=2500.0,
+        repair_gain=2.0,
         parts=(("Steel", 800.0), ("Copper", 200.0)),
         parts_bill=(("motors", 0.5), ("valves_and_taps", 4.0), ("fiber_gaskets_and_packing", 40.0)),
         repaired_by="motor_shop",
@@ -2240,6 +2285,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.15,
         hours=1500.0,
+        repair_gain=2.0,
         parts=(("Steel", 500.0), ("Glass", 200.0)),
         parts_bill=(("pipe_and_fittings", 30.0), ("valves_and_taps", 6.0)),
         repaired_by="plumbing_shop",
@@ -2253,6 +2299,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.15,
         hours=1000.0,
+        repair_gain=2.0,
         parts=(("Electronics", 100.0), ("Glass", 200.0)),
         parts_bill=(("passives", 400.0), ("insulated_cable", 200.0)),
         repaired_by="electronics_lab",
@@ -2266,6 +2313,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.15,
         hours=1500.0,
+        repair_gain=2.0,
         parts=(("Steel", 400.0), ("Copper", 100.0)),
         parts_bill=(
             ("motors", 0.5),
@@ -2284,6 +2332,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=6000.0,
+        repair_gain=2.0,
         parts=(("Steel", 2000.0),),
         parts_bill=(
             ("bronze_bushings", 4.0),
@@ -2302,6 +2351,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=3000.0,
+        repair_gain=2.0,
         parts=(("Steel", 800.0), ("Timber", 200.0)),
         parts_bill=(
             ("bronze_bushings", 4.0),
@@ -2320,6 +2370,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=1500.0,
+        repair_gain=2.0,
         parts=(("Glass", 300.0), ("Steel", 200.0)),
         parts_bill=(("panes_bottles_jars_tubes", 40.0), ("valves_and_taps", 5.0)),
         repaired_by="plumbing_shop",
@@ -2333,6 +2384,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=500.0,
+        repair_gain=2.0,
         parts=(("Steel", 100.0), ("Copper", 20.0)),
         parts_bill=(("motors", 0.2), ("valves_and_taps", 2.0), ("fiber_gaskets_and_packing", 10.0)),
         repaired_by="motor_shop",
@@ -2346,6 +2398,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.15,
         hours=2000.0,
+        repair_gain=2.0,
         parts=(("Electronics", 300.0), ("Copper", 50.0)),
         parts_bill=(("semiconductors_and_boards", 40.0), ("insulated_cable", 100.0)),
         repaired_by="electronics_lab",
@@ -2359,6 +2412,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.03,
         hours=2000.0,
+        repair_gain=2.0,
         parts=(("Timber", 500.0), ("Paper", 300.0)),
         parts_bill=(("hurd_board", 50.0),),
         repaired_by="machine_shop",
@@ -2372,6 +2426,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.1,
         hours=6000.0,
+        repair_gain=2.0,
         parts=(("Steel", 2000.0), ("Glass", 500.0), ("Plastic", 100.0)),
         parts_bill=(
             ("valves_and_taps", 15.0),
@@ -2391,6 +2446,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="fixed",
         wear=0.15,
         hours=8000.0,
+        repair_gain=2.0,
         parts=(("Steel", 5000.0),),
         parts_bill=(
             ("bronze_bushings", 6.0),
@@ -2410,6 +2466,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="floor_m2",
         wear=0.05,
         hours=0.3,
+        repair_gain=2.0,
         parts=(
             ("Steel", 0.05),
             ("Glass", 0.01),
@@ -2434,6 +2491,7 @@ ASSETS: tuple[Asset, ...] = (
         units_per="person",
         wear=0.1,
         hours=1.0,
+        repair_gain=2.0,
         parts=(
             ("Steel", 0.3),
             ("Glass", 0.15),
@@ -3627,6 +3685,26 @@ STAIR: Stair = Stair(
     shift_window_h=0.5,
     crowd_alpha=0.15,
     crowd_beta=4.0,
+)
+
+
+# data/silo.toml, each field's key beside it in class Silo
+SILO: Silo = Silo(
+    shift_hours=8.0,
+    days_per_week=5.0,
+    parts_share=0.25,
+    maintenance_floor_share=0.5,
+    apprentice_age=14.0,
+    apprentice_hours=0.5,
+    farm_h_per_ha_day=37.0,
+    animal_h_per_t_feed=41.0,
+    parts_stock_days=90.0,
+    incidents_per_year=1.0,
+    rockfall_casualties=6,
+    fire_casualties=4,
+    generator_mw=275.0,
+    domestic_w_per_person=300.0,
+    residential_m2_per_person=20.0,
 )
 
 

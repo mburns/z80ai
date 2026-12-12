@@ -130,6 +130,22 @@ def test_measured_workers_are_design_mds_3786(simsilo):
     assert "docs/design.md:689-702" in MODULE.read_text()
 
 
+def test_silo_scalars_are_the_ones_the_plan_cites(simsilo):
+    silo = simsilo.SILO
+
+    assert (silo.parts_share, silo.parts_stock_days) == (0.25, 90.0)
+    assert (silo.apprentice_age, silo.apprentice_hours) == (14.0, 0.5)
+    assert (silo.farm_h_per_ha_day, silo.animal_h_per_t_feed) == (37.0, 41.0)
+    assert silo.incidents_per_year == 1.0
+    assert (silo.rockfall_casualties, silo.fire_casualties) == (6, 4)
+    assert silo.generator_mw == 275.0
+    assert "# data/silo.toml [labor] parts_share" in MODULE.read_text()
+
+
+def test_every_asset_repairs_at_simsilos_gain_of_two(simsilo):
+    assert {a.repair_gain for a in simsilo.ASSETS} == {2.0}
+
+
 def test_blight_and_plague_rates_are_simsilos(simsilo):
     assert simsilo.BIOSECURITY.blight_per_block_year == 0.05
     assert simsilo.BIOSECURITY.plague_per_herd_year == 0.1

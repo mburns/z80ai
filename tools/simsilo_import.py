@@ -107,6 +107,7 @@ class Field:
     name: str
     type: str
     get: Getter
+    note: str = ""  # a trailing comment on the field in the output, such as its source key
 
 
 @dataclass(frozen=True)
@@ -170,6 +171,17 @@ def _levels(row: Row) -> tuple[tuple[int, int], ...]:
 
 def _nested(shape: Shape, key: str) -> Getter:
     return lambda row: tuple(shape.make(v) for v in row.get(key, ()))
+
+
+def _scalar(name: str, kind: str, table: str, key: str) -> Field:
+    """A field read from `[table] key` of silo.toml, noting where it came from."""
+
+    def get(row: Row) -> object:
+        for part in table.split("."):
+            row = row[part]
+        return {"float": _real, "int": _count}[kind](key)(row)
+
+    return Field(name, kind, get, f"data/silo.toml [{table}] {key}")
 
 
 STRS = "tuple[str, ...]"
@@ -267,6 +279,7 @@ ASSET = Shape("Asset", (
     Field("units_per", "str", _text("units_per", "fixed")),
     Field("wear", "float", _real("wear_per_year")),
     Field("hours", "float", _real("maintenance_h_per_unit_year")),
+    Field("repair_gain", "float", _real("repair_gain", 2.0)),
     Field("parts", PAIRS, _pairs("parts", "resource", "kg_per_unit_year")),
     Field("parts_bill", PAIRS, _pairs("parts_bill", "part", "per_unit_year")),
     Field("repaired_by", "str", _text("repaired_by", "machine_shop")),
@@ -384,9 +397,31 @@ STAIR = Shape("Stair", "The stair at a change of shift: width, flow, and crowdin
     Field("crowd_beta", "float", _real("crowd_beta")),
 ))
 
+SILO = Shape("Silo", (
+    "Scalars from data/silo.toml that issue #138 cites: labour, the shops, incidents, power.\n\n"
+    "    The diet's kcal is `DIET.kcal_per_person_day`; injury and fatal shares are in\n"
+    "    `INJURY_TYPES`; stores, freight, and the stair have their own tables."
+), (
+    _scalar("shift_hours", "float", "labor", "shift_hours"),
+    _scalar("days_per_week", "float", "labor", "days_per_week"),
+    _scalar("parts_share", "float", "labor", "parts_share"),
+    _scalar("maintenance_floor_share", "float", "labor", "maintenance_floor_share"),
+    _scalar("apprentice_age", "float", "labor", "apprentice_age"),
+    _scalar("apprentice_hours", "float", "labor", "apprentice_hours"),
+    _scalar("farm_h_per_ha_day", "float", "labor.workload", "farm_h_per_ha_day"),
+    _scalar("animal_h_per_t_feed", "float", "labor.workload", "animal_h_per_t_feed"),
+    _scalar("parts_stock_days", "float", "materials", "parts_stock_days"),
+    _scalar("incidents_per_year", "float", "storyteller", "incidents_per_year"),
+    _scalar("rockfall_casualties", "int", "storyteller", "rockfall_casualties"),
+    _scalar("fire_casualties", "int", "storyteller", "fire_casualties"),
+    _scalar("generator_mw", "float", "power", "capacity_mw"),
+    _scalar("domestic_w_per_person", "float", "power", "domestic_w_per_person"),
+    _scalar("residential_m2_per_person", "float", "layout", "residential_m2_per_person"),
+))
+
 SHAPES = (CROP, FARM, SPECIES, PART, MATERIAL, TOOL, SYSTEM, ASSET, ROLE, DEPARTMENT,
           TRAINING, BAND, ITEM, FOOD, DIET, INJURY, BIOSECURITY, METHOD, STORAGE, FREIGHT,
-          STAIR)
+          STAIR, SILO)
 
 # Every file read, in the order the tables appear in the module.
 SOURCES = (
@@ -462,6 +497,8 @@ def tables(root: Path) -> list[Table]:
         Table("FREIGHT", "Freight", "data/silo.toml [freight]", FREIGHT.make(silo["freight"])),
         Table("STAIR", "Stair", "data/silo.toml [layout], the stair_* and crowd_* keys",
               STAIR.make(silo["layout"])),
+        Table("SILO", "Silo", "data/silo.toml, each field's key beside it in class Silo",
+              SILO.make(silo)),
         Table("MEASURED_WORKERS", "dict[str, int]",
               f"{anchor}, measured over a ten-year baseline run; not in the TOML", workers),
     ]
@@ -533,7 +570,7 @@ def render(value: object, indent: int, lead: str = "", trail: str = "") -> list[
 
 def dataclass_source(shape: Shape) -> list[str]:
     lines = ["@dataclass(frozen=True)", f"class {shape.name}:", f'    """{shape.doc}"""', ""]
-    lines += [f"    {f.name}: {f.type}" for f in shape.fields]
+    lines += [f"    {f.name}: {f.type}" + (f"  # {f.note}" if f.note else "") for f in shape.fields]
     return lines
 
 
