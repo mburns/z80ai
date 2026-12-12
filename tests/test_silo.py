@@ -748,6 +748,19 @@ def test_the_climbs_are_registered_by_importing_the_corpus(modules):
         assert libgraph.CLIMB[name] == step
 
 
+def test_every_silo_climb_steps_a_relation_the_silo_emits(silo):
+    """A climb over a relation with no edges would never move.
+
+    The silo's half of `test_relation_questions.py`'s check, which holds
+    libgraph's own climbs to the infobox relations instead.
+    """
+    generate, schema, db = silo
+    have = {r for (r,) in db.execute(
+        "SELECT DISTINCT relation FROM edge WHERE source = ?", (schema.SOURCE,))}
+    for name, (step, _kind) in generate.CLIMBS.items():
+        assert step in have, f"{name} steps {step}"
+
+
 def test_the_card_builder_takes_its_arguments_as_arguments(modules):
     """`buildcard.py` calls `buildwikisearch.main(argv)` rather than setting
     `sys.argv` around it, which only works because `main` accepts a list."""

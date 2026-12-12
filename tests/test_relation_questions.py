@@ -52,9 +52,31 @@ def test_every_chain_names_relations_libgraph_can_walk():
 
 
 def test_every_climb_steps_a_relation_that_exists():
-    """`in_country` repeating a relation nothing emits would never move."""
-    for climb, (step, _kind) in libgraph.CLIMB.items():
+    """`in_country` repeating a relation nothing emits would never move.
+
+    Read from `WIKIPEDIA_CLIMBS` and not `CLIMB`: the silo registers climbs
+    over its own relations (`founding_father` steps `father_is`), which no
+    infobox field produces, and whether they are in `CLIMB` depends on whether
+    an earlier test imported the silo. `test_silo.py` holds those to the
+    relations the silo emits.
+    """
+    for climb, (step, _kind) in libgraph.WIKIPEDIA_CLIMBS.items():
         assert step in libgraph.CANONICAL, f"{climb} steps {step}"
+
+
+def test_a_corpus_registering_climbs_leaves_libgraphs_own_as_they_were():
+    """Importing the silo first is the order that used to fail this file."""
+    pytest.importorskip("faker", reason="pip install -r data/silo/requirements.txt")
+    silo = str(Path(__file__).resolve().parent.parent / "data" / "silo")
+    if silo not in sys.path:
+        sys.path.insert(0, silo)
+    import generate
+
+    assert libgraph.CLIMB["founding_father"] == ("father_is", "founder")
+    assert dict(libgraph.WIKIPEDIA_CLIMBS) == {"in_country": ("located_in", "country")}
+    assert libgraph.CLIMB.items() >= libgraph.WIKIPEDIA_CLIMBS.items()
+    with pytest.raises(TypeError):
+        libgraph.WIKIPEDIA_CLIMBS["founding_father"] = generate.CLIMBS["founding_father"]  # type: ignore[index]
 
 
 def test_held_out_phrasings_never_appear_in_training(db):
