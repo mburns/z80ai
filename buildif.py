@@ -301,7 +301,7 @@ def emit_dispatch(b: EZ80Builder, quit_label: str) -> None:
     b.ld_de_label("W1")
     b.ld_a_mem_label("W1LEN")
     b.call("LOOKUP")
-    b.jr_c("BADVERB")
+    b.jp_c("BADVERB")
     b.ld_mem_label_a("VERB")
 
     b.cp_n(V_WHAT)
