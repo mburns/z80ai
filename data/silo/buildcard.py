@@ -207,9 +207,11 @@ def main() -> None:
     ap.add_argument("--held-out", type=int, default=HELD_OUT)
     ap.add_argument("--climb-limit", type=int, default=None,
                     help="Values a climb may examine before giving up, which "
-                         "is one more than the hops it may take. Seven "
-                         "generations live here, so 7 is what answers "
-                         "generation 6 and 6 is what this card shipped with")
+                         "is one more than the hops it may take. Versions 1 "
+                         "and 2 have seven generations, so 7 answers "
+                         "generation 6 and 6 is what this card shipped with; "
+                         "version 3 runs ten or eleven deep, and the default "
+                         "of 8 stops at generation 7")
     ap.add_argument("--limit", type=int, default=None,
                     help="Index only this many articles. Must match every "
                          "build of one card - a document id is a position in "
