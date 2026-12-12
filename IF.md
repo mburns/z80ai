@@ -779,8 +779,8 @@ sentence and is impossible because `where[k]` is `CARRIED` *or* a room.
 | | bytes | |
 |---|---:|---:|
 | the search program, no world | 4,842 | |
-| carrying `worlds.silo()` | 16,506 | +11,664 |
-| carrying `worlds_mystery.mystery()` | 20,251 | +15,409 |
+| carrying `worlds.silo()` | 16,737 | +11,895 |
+| carrying `worlds_mystery.mystery()` | 20,482 | +15,640 |
 
 The first delta was 4,434 for as long as this file claimed a world costs the
 oracle binary under 5 KB. Save, restore and the archive's log took it to
@@ -791,8 +791,8 @@ nouns and `HELP` ([below](#a-name-is-a-noun)) took it from about 6 KB to
 9,567: 1.7 KB of resolver, 0.7 KB of manual, half a kilobyte of buffers.
 `GO TO` ([below](#the-stair-costs-time-not-keystrokes)) took it to 11,062:
 the route search, the walk, the stair's table and two bytes a room of
-scratch. The casebook ([below](#the-casebook)) added 602 to 11,664: its
-two routines, its messages and a line of manual, and no table for a world
+scratch. The casebook ([below](#the-casebook)) added 833 to 11,895:
+its routines, its messages and a line of manual, and no table for a world
 with no case. That is still the small half, by a factor of three.
 The second is what people, topics, dialogue and the attention counter add
 on top, and most of it is prose rather than code.
@@ -1472,62 +1472,81 @@ and checks every journey lands in a state found by walking.
 ## The casebook
 
 ```
-> suspects
-Lisa V. Morris:
-- Judicial file: had the water dispute, the one the ring still talks about.
-- Duty list: on post 2200 to 0600. | contradicted by the gate log.
-
 > notes
+...
 Lisa V. Morris:
 - Judicial file: had the water dispute, the one the ring still talks about.
-- Duty list: on post 2200 to 0600. | Gate log: through the stair gate on
-Level 107 at 0310, going down; no return before 0600.
+- Duty list: on post from 2200 to 0600.
+- Gate log: Level 107, 0310, through, down. No return logged before 0600.
+Richard T. Green:
+- Judicial file: stood to keep the flat, which a widow keeps and a divorcee
+does not.
+- A neighbour's note: home all night.
+
+> suspects
+...
+Lisa V. Morris: motive the water dispute; alibi Duty list: on post from 2200
+to 0600; records about them held: 1.
+Richard T. Green: motive the flat; alibi A neighbour's note: home all night;
+records about them held: 0.
 ```
 
 A case hands the player a roster, a file, a log and notes across 144 levels,
-and nothing kept track for them. `NOTES` lists every claim and record in the
-documents they have picked up, a line each, under the person it is about.
-`SUSPECTS` lists the circle once the Judicial file is held, and for each
-suspect the motive, the alibi and - if both halves are held - what
-contradicts it. Neither is a turn.
+and nothing kept track for them. `NOTES` lists every motive, alibi and
+record in the documents they have picked up, a line each, under the person
+it is about. `SUSPECTS` waits for the Judicial file and then gives a line a
+suspect: the motive in a few words, the alibi held, and how many records
+held name them. Neither is a turn.
 
-**Derived, never kept.** `cases.casebook` turns the clue table into rows at
-build time: who a line is about, its text, and the flag that shows it,
-which is the flag the document's rule already sets when it is picked up
-(`libworld.Note`). The device reads those flags out of `FLAGS`, so the
-casebook adds no overlay byte and a save file is what it was - `World.stamp`
-does not see it either. What the notebook knows is exactly the overlay the
-game already kept.
+**It puts down what the documents say, never which of them disagree.** The
+first version stood a claim beside the record that broke it and wrote
+"contradicted by the gate log" under the suspect, and since a case is
+proved to break exactly one alibi, that line was only ever the killer's -
+the notebook solved the case. Now every line stands alone and every person
+is listed in the same shapes, the killer's as much as an innocent's;
+`tests/test_casebook.py` masks the names and texts and checks it, for
+every set of documents a player could hold. Setting "on post from 2200 to
+0600" beside "Level 107, 0310, through, down" is the player's work.
 
-**A contradiction is three rows on two flags.** The claim alone, `unless`
-the breaker is held; the breaker alone, `unless` the claim is; and the
-pair, which needs both. So the two halves never stand side by side until
-the player holds both, and once they do, each stops appearing on its own.
-Which document breaks which alibi is the clue table's word (`alibis` and
-`accuses`) and is not worked out here, so the notebook can say no more than
-the documents do. It never solves anything it was not handed.
+**In the documents' own words.** A line is not a paraphrase. The writers in
+`data/silo/cases.py` compose each document out of a phrase they keep on
+the clue (`Clue.quote`) - "on post from 2200 to 0600", "home at three in
+the morning", the gate log's entry either side of the name - and the
+casebook repeats that phrase, so the two cannot drift. The test splits
+every notebook line into its times, levels and claims and finds each one
+in the text of a document of its kind that names its person, over forty
+seeds of every lie shape and thirty of the shipped corpus.
 
-**Taken, not read, and no testimony.** A document's flag is set when it is
-picked up; reading one where it lies sets nothing, so a document read and
-left is not in the notebook. A door's testimony comes off the card and
-nothing records that it was heard - covering it would need overlay the
-issue asked this not to spend - so the casebook is documents only.
+**Derived, never kept.** `cases.casebook` turns the clue table into rows
+in the image: who, what kind of line, its text, and the flag the
+document's rule already sets when it is picked up (`libworld.Note`). The
+device reads those flags out of `FLAGS`, so the casebook adds no overlay
+byte and a save file is what it was; `World.stamp` does not see it either.
 
-`tests/test_casebook.py` is the fair-play check: for every set of documents
-a player could hold, in each of the three lie shapes, the notebook's
-`(person, document)` pairs are exactly those the clue table says the held
-documents name. The device is held to `World.notes` and `World.suspects`
-by restoring random sets of flags as saved games and comparing every word,
-on the three shapes and on random casebooks nobody wrote.
+**Taken, not read; documents, not testimony.** A document's flag is set
+when it is picked up, so a document read where it lies and left is not in
+the notebook, and a door's testimony comes off the card with nothing to
+record that it was heard - covering either needs overlay this was asked
+not to spend. And reading is free here in a way it is not elsewhere: a
+document taken and never `READ` is summarised by `NOTES` all the same, and
+`READ` costs a turn where `NOTES` costs none, so the notebook is a way to
+read without the clock knowing.
+
+**No pager.** The longest `NOTES` a case makes is about two dozen lines
+wrapped at 76 columns - case 7's is 22 - which a 25-line screen only just
+holds. A `-- more --` would wait on `MOS_GETKEY`, the same call the line
+editor reads with, and a scripted player (the emulator's input, the
+detective) would have its next command eaten by it, so it waits for a
+hardware session to say whether the screen needs it.
 
 | case 7, after the walkthrough, every clue held | instructions | card bytes |
 |---|---:|---:|
-| `notes`, six people and eleven lines under them | 43,033 | 0 |
-| `suspects`, five people and ten lines | 34,883 | 0 |
+| `notes`, six people and twelve lines under them | 42,030 | 0 |
+| `suspects`, five lines | 27,921 | 0 |
 
-`CASE7.bin` went from 366,899 bytes to 368,176: 1,277 bytes for the
-routines, fourteen rows of eleven bytes and their text. A plain move pays
-one jump more in the dispatcher and still reads nothing.
+`CASE7.bin` went from 366,899 bytes to 368,338: 1,439 bytes for the
+routines, twelve rows of nine bytes and their text. A plain move pays one
+jump more in the dispatcher and still reads nothing.
 
 ## What it does not do yet
 

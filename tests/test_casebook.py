@@ -1,24 +1,29 @@
 """`NOTES` and `SUSPECTS`: the casebook, held to the documents the player holds.
 
 The notebook is derived, not kept: a case's clue table becomes rows in the
-image, and a row shows when the flag its document raises is set. So the
-property that matters is fair play - it shows exactly what has been picked
-up, never a word more - and that is checked against the clue table itself
-for every set of documents a player could be holding, in all three shapes
-a case can take: the duty list broken by the gate log, a statement broken
-by the rota, and a statement broken by the gate log.
+image, and a row shows when the flag its document raises is set. Three
+properties matter, and each is checked against the documents themselves
+rather than against the code that summarises them:
+
+- it shows exactly what has been picked up, never a document more, for
+  every set of documents a player could hold;
+- every time, level and claim it repeats is in the document it came from,
+  over many seeds and all three lie shapes (the duty list broken by the
+  gate log, a statement broken by the rota, a statement broken by the log);
+- it never solves anything: the killer's lines are the same shapes as an
+  innocent's, with no pairing and no verdict.
 
 The device is held to `World.notes` and `World.suspects` the way the name
-resolver is held to `World.resolve`: random sets of documents, put on the
-device as saved games and restored, and every word of both listings
-compared. Then the same on random casebooks nobody wrote, for the
-combinations a case does not happen to use. Issue #146.
+resolver is held to `World.resolve`: random sets of documents put on the
+device as saved games and restored, and both listings compared line by
+line. Then the same on random casebooks nobody wrote. Issue #146.
 """
 
 from __future__ import annotations
 
 import itertools
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -32,7 +37,7 @@ import buildif
 import libworld
 import worlds_mystery
 from libhost import AgonHost
-from libworld import IN_NOTES, IN_SUSPECTS, NONE, Name, Note, Room, World
+from libworld import ALIBI, MOTIVE, NONE, RECORD, Name, Note, Room, World
 from test_cases import EVEN_SEEDS, _database
 
 #: What the clue table's documents are called in the notebook, by kind.
@@ -40,6 +45,7 @@ LABEL = {cases.NOTICE: "Death notice", cases.FILE: "Judicial file",
          cases.ROSTER: "Duty list", cases.LOG: "Gate log",
          cases.NOTE: "A neighbour's note", cases.STATEMENT: "Their own statement",
          cases.ROTA: "Rota"}
+SHAPES = ["duty list", "rota", "statement and log"]
 
 
 @pytest.fixture(scope="module")
@@ -71,9 +77,28 @@ def held_flags(world: World) -> dict[str, int]:
             if rule.when[0][0] == libworld.C_HAVE and rule.then[0][0] == libworld.A_SET}
 
 
+def flags_for(world: World, held: set[str]) -> tuple[int, ...]:
+    flags = [0] * world.flags
+    for word, flag in held_flags(world).items():
+        flags[flag] = int(word in held)
+    return tuple(flags)
+
+
+def blocks(lines: list[str]) -> list[tuple[str, str]]:
+    """`NOTES` as (person, line) for every line under a heading."""
+    out = []
+    person = ""
+    for line in lines:
+        if line.startswith("- "):
+            out.append((person, line))
+        else:
+            person = line.removesuffix(":")
+    return out
+
+
 def what_the_documents_say(case: cases.Case, held: set[str]) -> set[tuple[str, str]]:
-    """(person, document) for every claim and record in the documents held,
-    read straight off the clue table."""
+    """(person, document) for every motive, claim and record in the
+    documents held, read straight off the clue table."""
     said: set[tuple[str, str]] = set()
     for clue in case.clues:
         paper = "roster" if clue.kind == cases.ROSTER else clue.word
@@ -92,29 +117,13 @@ def what_the_documents_say(case: cases.Case, held: set[str]) -> set[tuple[str, s
 
 
 def what_the_notebook_says(lines: list[str]) -> set[tuple[str, str]]:
-    """(person, document) for every half-line of `NOTES`."""
-    said: set[tuple[str, str]] = set()
-    person = ""
-    for line in lines:
-        if not line.startswith("- "):
-            person = line.removesuffix(":")
-            continue
-        for half in line[2:].split(" | "):
-            said.add((person, half.split(":")[0]))
-    return said
+    return {(person, line[2:].split(": ")[0]) for person, line in blocks(lines)}
 
 
-def flags_for(world: World, held: set[str]) -> tuple[int, ...]:
-    flags = [0] * world.flags
-    for word, flag in held_flags(world).items():
-        flags[flag] = int(word in held)
-    return tuple(flags)
+# --- fair play: exactly what is held ------------------------------------------------
 
 
-# --- fair play, by the reference ----------------------------------------------------
-
-
-@pytest.mark.parametrize("shape", ["duty list", "rota", "statement and log"])
+@pytest.mark.parametrize("shape", SHAPES)
 def test_the_notebook_shows_exactly_the_documents_held_whichever_they_are(shapes, shape):
     case, world = shapes[shape]
     papers = sorted(held_flags(world))
@@ -128,68 +137,142 @@ def test_the_notebook_shows_exactly_the_documents_held_whichever_they_are(shapes
                 assert notes == [libworld.NOTES_EMPTY]
 
 
-@pytest.mark.parametrize("shape", ["duty list", "rota", "statement and log"])
-def test_a_contradiction_is_side_by_side_only_once_both_halves_are_held(shapes, shape):
-    case, world = shapes[shape]
-    alibi = next(c for c in case.clues if c.alibis == case.killer)
-    claim = "roster" if alibi.kind == cases.ROSTER else alibi.word
-    breaker = next(c for c in case.clues if c.accuses == case.killer).word
-
-    for held, paired in (({claim}, False), ({breaker}, False), ({claim, breaker}, True)):
-        notes = world.notes(flags_for(world, held | {"file"}))
-        suspects = world.suspects(flags_for(world, held | {"file"}))
-
-        assert any(" | " in line for line in notes) is paired, held
-        assert any("contradicted by" in line for line in suspects) is paired, held
+# --- fair play: in the documents' own words -------------------------------------------
 
 
-def test_seen_alone_the_claim_and_the_record_are_each_their_own_line(shapes):
+def misquotes(world: World) -> list[str]:
+    """Every fragment of a notebook line - a time, a level, a claim, a
+    motive, a department - that is not in a document of its kind naming
+    its person. The documents are the world's things, as the player reads
+    them."""
+    every = tuple([1] * world.flags)
+    wrong = []
+    for person, line in blocks(world.notes(every)) + [
+            (title, f"- {rest}.") for title, rest in suspect_parts(world, every)]:
+        label, quote = line[2:].removesuffix(".").split(": ", 1)
+        kind = next(k for k, name in LABEL.items() if label.startswith(name))
+        texts = [t.description for t in world.things
+                 if t.name.rstrip("0123456789") == kind and person in t.description
+                 and all(part in t.description for part in label.split(", ")[1:])]
+        wrong += [f"{person}: {fragment!r} of {line!r}"
+                  for fragment in re.split(r"[,.;] +", quote)
+                  if not any(fragment in text for text in texts)]
+    return wrong
+
+
+def suspect_parts(world: World, flags: tuple[int, ...]) -> list[tuple[str, str]]:
+    """(suspect, `Judicial file: <motive>`) for each `SUSPECTS` line, so a
+    motive's few words are held to the file like any line."""
+    parts = []
+    for line in world.suspects(flags):
+        title, rest = line.split(": motive ", 1)
+        parts.append((title, f"{LABEL[cases.FILE]}: {rest.split('; alibi ')[0]}"))
+    return parts
+
+
+def test_every_notebook_line_is_in_the_words_of_its_document_over_forty_seeds(db):
+    shapes_seen = set()
+    for seed in range(40):
+        case = cases.generate(db, seed)
+        shapes_seen.add((case.shape, case.breaker))
+
+        assert misquotes(cases.build_world(db, case)) == [], seed
+
+    assert shapes_seen == {(cases.ON_DUTY, cases.LOG), (cases.AT_HOME, cases.ROTA),
+                           (cases.AT_HOME, cases.LOG)}
+
+
+def test_every_notebook_line_is_in_the_words_of_its_document_on_the_shipped_corpus():
+    """The same over thirty seeds of `data/silo.db`, which is not in git."""
+    if not cases.DB_PATH.exists():
+        pytest.skip(f"no database at {cases.DB_PATH}")
+    for seed in range(30):
+        assert misquotes(cases.world_for_seed(seed)) == [], seed
+
+
+def test_a_misquoted_line_is_caught(shapes):
     _, world = shapes["duty list"]
+    log = next(note for note in world.casebook if note.text.startswith("Gate log"))
+    bent = Note(log.who, log.text.replace("0310, through, down", "0250, going up"), log.seen)
+    world.casebook = [bent if note is log else note for note in world.casebook]
+    try:
+        assert misquotes(world) == [
+            f"{world.names[log.who].title}: '0250' of '- {bent.text}.'",
+            f"{world.names[log.who].title}: 'going up' of '- {bent.text}.'"]
+    finally:
+        world.casebook = [log if note is bent else note for note in world.casebook]
 
-    claim_only = world.notes(flags_for(world, {"roster"}))
-    log_only = world.notes(flags_for(world, {"log"}))
 
-    assert "- Duty list: on post 2200 to 0600." in claim_only
-    assert log_only[1].startswith("- Gate log: through the stair gate on Level ")
+# --- it never solves anything -------------------------------------------------------
 
 
-def test_suspects_names_nobody_until_the_judicial_file_is_held(shapes):
+def masked(line: str, titles: list[str]) -> str:
+    for title in titles:
+        line = line.replace(title, "NAME")
+    if line.startswith("- "):
+        return re.sub(r"^- [^:]+: .+\.$", "- LABEL: TEXT.", line)
+    return re.sub(r"^NAME: motive .+; alibi .+; records about them held: \d\.$",
+                  "NAME: motive M; alibi A; records about them held: N.", line)
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_the_killer_is_listed_in_the_same_shapes_as_everybody_else(shapes, shape):
+    _, world = shapes[shape]
+    titles = [name.title for name in world.names]
+    papers = sorted(held_flags(world))
+    for count in range(len(papers) + 1):
+        for held in map(set, itertools.combinations(papers, count)):
+            flags = flags_for(world, held)
+            notes, suspects = world.notes(flags), world.suspects(flags)
+
+            assert {masked(line, titles) for line in notes} <= {
+                "NAME:", "- LABEL: TEXT.", libworld.NOTES_EMPTY}
+            assert {masked(line, titles) for line in suspects} <= {
+                "NAME: motive M; alibi A; records about them held: N.",
+                libworld.SUSPECTS_UNKNOWN}
+            assert not any("|" in line or "contradict" in line
+                           for line in notes + suspects)
+
+
+def test_suspects_is_one_line_a_suspect_once_the_judicial_file_is_held(shapes):
     case, world = shapes["duty list"]
     everything_else = set(held_flags(world)) - {"file"}
 
     before = world.suspects(flags_for(world, everything_else))
-    after = world.suspects(flags_for(world, {"file"}))
+    only_the_file = world.suspects(flags_for(world, {"file"}))
 
     assert before == [libworld.SUSPECTS_UNKNOWN]
-    assert [line for line in after if not line.startswith("- ")] == [
-        f"{s.name}:" for s in case.circle]
-    assert all(line.startswith("- Judicial file: ") for line in after
-               if line.startswith("- "))
+    assert [line.split(": motive ")[0] for line in only_the_file] == [
+        s.name for s in case.circle]
+    assert all(line.endswith("; alibi none held; records about them held: 0.")
+               for line in only_the_file)
 
 
-def test_suspects_leaves_out_the_victim_and_the_records(shapes):
-    case, world = shapes["rota"]
+def test_an_alibi_and_a_record_are_their_own_lines_under_the_person(shapes):
+    case, world = shapes["duty list"]
 
-    suspects = world.suspects(flags_for(world, set(held_flags(world))))
+    notes = world.notes(flags_for(world, {"roster", "log"}))
 
-    assert f"{case.victim}:" not in suspects
-    assert not any("Gate log:" in line or line.startswith("- Rota") for line in suspects)
-    assert any(line.endswith("| contradicted by the Mechanical rota.") for line in suspects)
+    killers = [line for person, line in blocks(notes) if person == case.killer]
+    assert killers == ["- Duty list: on post from 2200 to 0600.",
+                       f"- Gate log: Level {case.victim_floor}, 0310, through, down. "
+                       f"No return logged before 0600."]
 
 
 # --- the device ---------------------------------------------------------------------
 
 
-def device_listings(world: World, flag_sets: list[tuple[int, ...]]) -> list[tuple[str, str]]:
-    """(NOTES, SUSPECTS) as the device prints them, for each set of flags:
-    each set a saved game, restored, then both verbs. Whitespace folded,
-    since `PRWRAP` decides where a line breaks."""
+def device_listings(world: World, flag_sets: list[tuple[int, ...]]
+                    ) -> list[tuple[list[str], list[str]]]:
+    """(NOTES, SUSPECTS) as the device prints them, screen line by screen
+    line, for each set of flags: each set a saved game, restored, then
+    both verbs."""
     game = buildif.build(world).build()
     host = AgonHost(stdin=["save 1", "quit"], files={})
     host.run(game, max_cycles=50_000_000)
     blank = host.files["SILO1.SAV"]
     at = 4 + 1 + max(1, len(world.things))
-    said: list[tuple[str, str]] = []
+    said: list[tuple[list[str], list[str]]] = []
     for batch in (flag_sets[i:i + 9] for i in range(0, len(flag_sets), 9)):
         files = {f"SILO{slot + 1}.SAV": blank[:at] + bytes(flags) + blank[at + world.flags:]
                  for slot, flags in enumerate(batch)}
@@ -197,18 +280,36 @@ def device_listings(world: World, flag_sets: list[tuple[int, ...]]) -> list[tupl
                     for c in (f"restore {slot + 1}", "notes", "suspects")]
         out = AgonHost(stdin=[*commands, "quit"], files=files).run(
             game, max_cycles=1_000_000_000)
-        screens = [" ".join(s.split("\r\n", 1)[1].split()) for s in out.split("\r\n> ")[1:]]
+        screens = [s.split("\r\n")[1:] for s in out.split("\r\n> ")[1:]]
         assert len(screens) == len(commands) + 1, out[-500:]
-        said += [(screens[i + 1], screens[i + 2]) for i in range(0, len(commands), 3)]
+        said += [([x for x in screens[i + 1] if x], [x for x in screens[i + 2] if x])
+                 for i in range(0, len(commands), 3)]
     return said
 
 
-def reference_listings(world: World, flags: tuple[int, ...]) -> tuple[str, str]:
-    return (" ".join(" ".join(world.notes(flags)).split()),
-            " ".join(" ".join(world.suspects(flags)).split()))
+def unwrapped(screen: list[str], reference: list[str]) -> list[str]:
+    """The screen's lines joined back into the reference's, a reference
+    line from as many screen lines as `PRWRAP` broke it into - so a line
+    that moved, or a heading that swapped with its line, does not match."""
+    lines = []
+    rest = list(screen)
+    for want in reference:
+        taken = [rest.pop(0)] if rest else []
+        while rest and len(" ".join(taken)) < len(want):
+            taken.append(rest.pop(0))
+        lines.append(" ".join(taken))
+    return lines + rest
 
 
-@pytest.mark.parametrize("shape", ["duty list", "rota", "statement and log"])
+def assert_device_matches(world: World, flag_sets: list[tuple[int, ...]]) -> None:
+    for flags, (notes, suspects) in zip(flag_sets, device_listings(world, flag_sets),
+                                        strict=True):
+        assert unwrapped(notes, world.notes(flags)) == world.notes(flags)
+        assert unwrapped(suspects, world.suspects(flags)) == world.suspects(flags)
+        assert all(len(line) <= 76 for line in notes + suspects)
+
+
+@pytest.mark.parametrize("shape", SHAPES)
 def test_the_device_lists_what_the_reference_lists_for_random_documents_held(shapes, shape):
     _, world = shapes[shape]
     papers = sorted(held_flags(world))
@@ -216,35 +317,36 @@ def test_the_device_lists_what_the_reference_lists_for_random_documents_held(sha
     flag_sets = [flags_for(world, set(papers)), flags_for(world, set())]
     flag_sets += [flags_for(world, {p for p in papers if r.random() < 0.5}) for _ in range(10)]
 
-    device = device_listings(world, flag_sets)
-
-    assert device == [reference_listings(world, flags) for flags in flag_sets]
+    assert_device_matches(world, flag_sets)
 
 
-SENTENCES = ["Duty list: on post 2200 to 0600.", "A short one.",
-             "Gate log: through the stair gate on Level 107 at 0310, going down; "
-             "no return before 0600.",
+def test_unwrapping_catches_a_heading_swapped_with_its_line():
+    reference = ["Ann B. Cole:", "- Duty list: on post from 2200 to 0600."]
+
+    assert unwrapped(reference[::-1], reference) != reference
+
+
+SENTENCES = ["Duty list: on post from 2200 to 0600", "A short one",
+             "Gate log: Level 107, 0310, through, down. No return logged before 0600",
              "Judicial file: stood to keep the flat, which a widow keeps and a "
-             "divorcee does not.", "x " * 60 + "end."]
+             "divorcee does not", "x " * 60 + "end"]
+SHORTS = ["the flat", "the vote", "the second room"]
 
 
 def random_casebook_world(r: random.Random) -> World:
     """One room, up to nine names, and a casebook of random rows over
-    twelve flags: every combination of `also`, `unless`, `then` and the
-    two listings, which a generated case uses only some of."""
+    twelve flags: motives, alibis and records in any number and order, a
+    person with no motive, a motive with no alibi."""
     names = [Name(f"Person {chr(65 + i)}. Number{i}") for i in range(r.randint(1, 9))]
-    flags = range(12)
-
-    def maybe() -> int:
-        return r.choice([NONE, NONE, *flags])
-
-    rows = sorted((Note(r.randrange(len(names)), r.choice(SENTENCES), r.choice(flags),
-                        also=maybe(), unless=maybe(),
-                        then=r.choice([None, *SENTENCES]),
-                        views=r.choice([IN_NOTES, IN_SUSPECTS, IN_NOTES | IN_SUSPECTS]))
-                   for _ in range(r.randint(0, 25))), key=lambda note: note.who)
+    rows: list[Note] = []
+    for who in range(len(names)):
+        if r.random() < 0.7:
+            rows.append(Note(who, r.choice(SENTENCES), r.randrange(12), MOTIVE,
+                             r.choice(SHORTS)))
+        rows += [Note(who, r.choice(SENTENCES), r.randrange(12), r.choice([ALIBI, RECORD]))
+                 for _ in range(r.randint(0, 5))]
     world = World(rooms=[Room("Level 1", "The stair.")], things=[], names=names,
-                  casebook=rows, known_by=r.choice([None, *flags]), flags=16)
+                  casebook=rows, known_by=r.choice([None, *range(12)]), flags=16)
     world.check()
     return world
 
@@ -255,12 +357,10 @@ def test_on_random_casebooks_the_device_lists_what_the_reference_lists(seed):
     world = random_casebook_world(r)
     flag_sets = [tuple(int(r.random() < 0.5) for _ in range(world.flags)) for _ in range(9)]
 
-    device = device_listings(world, flag_sets)
-
-    assert device == [reference_listings(world, flags) for flags in flag_sets]
+    assert_device_matches(world, flag_sets)
 
 
-# --- not a turn, and nothing stored -------------------------------------------------
+# --- not a turn, nothing stored, and what is refused ---------------------------------
 
 
 def test_neither_verb_is_a_turn_and_a_save_is_the_same_with_or_without_them(shapes):
@@ -294,10 +394,21 @@ def test_a_world_with_no_case_has_an_empty_notebook_and_no_suspects():
     assert libworld.SUSPECTS_UNKNOWN in out
 
 
-def test_a_casebook_not_grouped_by_person_is_refused():
-    world = World(rooms=[Room("Level 1", "The stair.")], things=[],
-                  names=[Name("Ann B. Cole"), Name("Dan E. Ford")],
-                  casebook=[Note(1, "Later.", 0), Note(0, "Earlier.", 0)])
+def one_room(*rows: Note) -> World:
+    return World(rooms=[Room("Level 1", "The stair.")], things=[],
+                 names=[Name("Ann B. Cole"), Name("Dan E. Ford")], casebook=list(rows))
 
+
+def test_a_casebook_not_grouped_by_person_is_refused():
     with pytest.raises(ValueError, match="not grouped by person"):
-        world.check()
+        one_room(Note(1, "Later", 0), Note(0, "Earlier", 0)).check()
+
+
+def test_a_note_shown_by_no_flag_is_refused():
+    with pytest.raises(ValueError, match="shown by flag 255"):
+        one_room(Note(0, "Never", NONE)).check()
+
+
+def test_a_motive_without_its_few_words_is_refused():
+    with pytest.raises(ValueError, match="only a motive"):
+        one_room(Note(0, "Judicial file: wanted the flat", 0, MOTIVE)).check()

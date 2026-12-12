@@ -151,11 +151,11 @@ People: call them by name. KNOCK <name> says where somebody lives, or, at
 their door, who is behind it. A whole name works for anybody; a surname or
 a first name alone, once you have read about them or are standing on their
 ring - and if it fits two people, the game asks which.
-Notebook: NOTES lists what every document you have picked up says, grouped
-by person, with a claim and a record that disagree side by side once you
-hold both. SUSPECTS, once you have the file that names them, lists each
-suspect's motive and alibi and what you hold that contradicts it. Neither
-is a turn, and neither says anything your documents do not.
+Notebook: NOTES lists what every document you have picked up says, a line
+each, grouped by the person it is about. SUSPECTS, once you have the file
+that names them, gives each suspect's motive, the alibi you hold for them
+and how many records you hold that name them. Neither is a turn, neither
+says anything your documents do not, and comparing them is up to you.
 ACCUSE <name>, standing on their ring, names them as the killer. You get one
 accusation, right or wrong."""
 
