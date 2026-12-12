@@ -41,6 +41,7 @@ CORPUS = [
     ("2 630 A", "A flat."),                     # 13 clockwise of it
     ("2 600 B", "A flat."),                     # 14 outward of it
     ("Daniel E. Rose", "A person."),            # 15 who lives at 600B
+    ("Paul K. Grimes", "A person."),            # 16 owes Alexander, who has not forgiven him
 ]
 PEOPLE = [t for t, lead in CORPUS if lead == "A person."]
 EDGES = [
@@ -61,6 +62,8 @@ EDGES = [
     ("Daniel E. Rose", "lives_at", "2 600 B"),
     ("2 600 A", "next_along", "2 630 A"),
     ("2 600 A", "next_out", "2 600 B"),
+    ("Alexander E. Wong", "bears_grudge_against", "Paul K. Grimes"),
+    ("Paul K. Grimes", "owes", "Alexander E. Wong"),
 ]
 RING, LANDING = 0, 1
 DIMS = "The screen on the landing dims for a moment."
@@ -154,6 +157,22 @@ def test_the_reference_names_the_closest_path(card):
     assert libtestimony.testify(edges, relations, doc["Holston Becker"], who) == "neighbour"
     assert libtestimony.testify(edges, relations, who, doc["Daniel E. Rose"]) == "neighbour"
     assert libtestimony.testify(edges, relations, doc["Daniel E. Rose"], who) == "neighbour"
+
+
+def test_a_grudge_and_a_debt_are_said_before_anything_further_off(card):
+    """Version 3's motive edges, each way round (issue #127)."""
+    _, _, edges, relations, doc = card
+    who, him = doc["Alexander E. Wong"], doc["Paul K. Grimes"]
+    assert libtestimony.testify(edges, relations, who, him) == "grudge"
+    assert libtestimony.testify(edges, relations, him, who) == "debtor"
+    assert [p.name for p, _ in libtestimony.resolve(["bears_grudge_against"])] == [
+        "grudge", "grudged"]
+
+
+def test_a_household_says_it_has_not_forgiven_a_name(card):
+    paper = PEOPLE.index("Paul K. Grimes")
+    out, _ = ask(card, f"take paper{paper}", f"ask 600A about paper{paper}")
+    assert "'Paul K. Grimes? I have not forgiven them, and I will not.'" in flat(out)
 
 
 def test_a_path_longer_than_the_row_is_refused():

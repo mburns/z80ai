@@ -36,12 +36,14 @@ a save and the archive log make (`tools/mostest.py`'s `WRITTEN` probe,
 current so that one boot covers the lot; its `WRITTEN` line has no
 hardware answer beside it yet.
 
-**One pull request is open:** shifts and presence by schedule. Everything
-else on this page that is ticked is on `main`.
+Everything on this page that is ticked is on `main`. Shifts and presence
+by schedule (#135) merged; motives (#127) are open as #141.
 
-**The next thing** is motives that discriminate: every suspect still has
-one, so the puzzle turns on opportunity alone. It is generator-only work
-measured against the same uniqueness proof.
+**Motives now narrow the circle** on version 3 (#127): a case needs two
+or more suspects with a grudge or debt ever held with the victim, the
+Judicial file names them all alike, and the alibis decide among them.
+Version 1 still gives everybody a motive. **The next thing** is putting
+the secrets (`data/silo/motives.py`) into a case, for the Voice's seals.
 
 ## Engine
 
@@ -112,8 +114,10 @@ measured against the same uniqueness proof.
 - [~] **A wider generator** - a second lie shape, on presence: the killer
       says they were home, and their shift's rota or the gate log says
       otherwise; even seeds take it, half of them, every alibi checked
-      against the corpus's shifts. Motives that discriminate are still to
-      come.
+      against the corpus's shifts. On version 3, motives that discriminate:
+      traits, things, grudges and debts lived a year at a time, and a case
+      whose file names two or more motive-holders in the same words, so the
+      motive narrows and the alibi decides. [#127](../../issues/127)
 - [ ] **The silo's economy** - SimSilo's jobs, plant, parts, farms and
       stores under `--demography 3`, as causes for incidents and ledgers
       for documents. Phase 2, jobs and home levels, is in review.

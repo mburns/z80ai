@@ -65,6 +65,7 @@ import argparse
 import sqlite3
 import statistics
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from random import Random
@@ -180,6 +181,15 @@ class Unfair(ValueError):
     """A case the generator will not ship, and why."""
 
 
+#: The live motive edges a version 3 card carries, from `motives.py`. A case
+#: reads the `grudge` and `debt` tables instead, which hold every one ever.
+GRUDGE, OWES = "bears_grudge_against", "owes"
+
+#: Motive-holders a version 3 circle needs, so a motive narrows the circle
+#: and the alibis decide it.
+MIN_MOTIVES = 2
+
+
 @dataclass(frozen=True)
 class Suspect:
     name: str
@@ -189,6 +199,13 @@ class Suspect:
     #: `shift_is` and `works_in`, which the presence shape reads.
     shift: str | None = None
     department: str | None = None
+    #: Version 3: the event behind any grudge or debt ever held between the
+    #: suspect and the victim, either way round, in the file's neutral
+    #: words; None for none. Version 1's motive is `MOTIVES[how]`, which
+    #: everybody has.
+    motive: str | None = None
+    #: The title of the event `motive` cites, which is an article.
+    cause: str | None = None
 
     @property
     def shift_number(self) -> int | None:
@@ -246,9 +263,11 @@ class Case:
                  f"{self.department} ({self.shift}), {self.victim_flat}",
                  f"  recorded as natural causes on the {self.day}th; it was not.",
                  f"  the circle ({len(self.circle)}):"]
+        ledger = any(s.motive for s in self.circle)
         for s in self.circle:
             mark = "  <- the killer" if s.name == self.killer else ""
-            lines.append(f"    {s.name:28} {s.how:10} {MOTIVES[s.how]}{mark}")
+            why = (s.motive or "no motive on file") if ledger else MOTIVES[s.how]
+            lines.append(f"    {s.name:28} {s.how:10} {why}{mark}")
         documents = [c for c in self.clues if c.text]
         lines.append(f"  the clues ({len(documents)}):")
         lines.extend(f"    {c.word:8} in {c.place:20} {c.text}" for c in documents)
@@ -307,15 +326,55 @@ def _flat(db: sqlite3.Connection, name: str) -> tuple[str, int] | None:
     return None if row is None else (row[0], row[1])
 
 
+def _has_ledger(db: sqlite3.Connection) -> bool:
+    """Whether this is a version 3 corpus with grudges and debts in it."""
+    try:
+        return bool(db.execute("SELECT EXISTS (SELECT 1 FROM grudge) "
+                          "OR EXISTS (SELECT 1 FROM debt)").fetchone()[0] == 1)
+    except sqlite3.OperationalError:     # a file from before the tables
+        return False
+
+
+def _motives(db: sqlite3.Connection, victim: str) -> dict[str, tuple[str, str]]:
+    """Person -> (the event cited, the file's words) for their motive against
+    ``victim``: any grudge or debt ever
+    held between the two, either way round, faded and repaid included.
+
+    It is said from the latest event behind any of them - latest year, then
+    latest event, the rule `motives.Ledger._citable` uses to make those
+    events articles - in words that are the same whoever held what, so
+    nothing in the file says which motive is still live or whose it was.
+    """
+    latest: dict[str, tuple[int, int]] = {}
+    for other, year, cause in db.execute(
+            "SELECT CASE WHEN holder = :v THEN target ELSE holder END, year, cause "
+            "FROM grudge WHERE source = :s AND (holder = :v OR target = :v) "
+            "UNION ALL "
+            "SELECT CASE WHEN debtor = :v THEN creditor ELSE debtor END, year, cause "
+            "FROM debt WHERE source = :s AND (debtor = :v OR creditor = :v)",
+            {"s": schema.SOURCE, "v": victim}):
+        latest[other] = max(latest.get(other, (year, cause)), (year, cause))
+    out: dict[str, tuple[str, str]] = {}
+    for other, (_, cause) in sorted(latest.items()):
+        title, what = db.execute("SELECT title, cause FROM event WHERE source = ? "
+                                 "AND id = ?", (schema.SOURCE, cause)).fetchone()
+        out[other] = (title, f"named with the deceased in the {title}, over {what}")
+    return out
+
+
 def _circle(db: sqlite3.Connection, rng: Random, victim: str,
-            department: str, shift: str) -> list[Suspect]:
-    """The living who were close, each once, nearest kind first."""
+            department: str, shift: str,
+            motives: dict[str, tuple[str, str]] | None = None) -> list[Suspect]:
+    """The living who were close, each once, nearest kind first. Within a
+    kind, anybody with a motive against the victim comes first."""
     found: dict[str, str] = {}
+    motives = motives or {}
 
     def add(names: list[str], how: str, limit: int) -> None:
         picked = [n for n in names if n != victim and n not in found
                   and _alive(db, n)]
         rng.shuffle(picked)
+        picked.sort(key=lambda n: n not in motives)   # stable: v1 is unmoved
         found.update((name, how) for name in picked[:limit])
 
     add([r for (r,) in db.execute(
@@ -339,19 +398,21 @@ def _circle(db: sqlite3.Connection, rng: Random, victim: str,
         "SELECT committee_mate FROM committee_mate WHERE source = ? "
         "AND person = ?", (schema.SOURCE, victim))], "committee", 1)
 
-    suspects = [_suspect(db, name, how) for name, how in found.items()]
+    suspects = [_suspect(db, name, how, motives.get(name)) for name, how in found.items()]
     suspects.sort(key=lambda s: s.name)
     return suspects[:MAX_CIRCLE]
 
 
-def _suspect(db: sqlite3.Connection, name: str, how: str) -> Suspect:
+def _suspect(db: sqlite3.Connection, name: str, how: str,
+             motive: tuple[str, str] | None = None) -> Suspect:
     flat = _flat(db, name)
     shift, department = db.execute(
         "SELECT shift, department FROM person WHERE source = ? AND name = ?",
         (schema.SOURCE, name)).fetchone() or (None, None)
+    cause, why = motive if motive is not None else (None, None)
     if flat is None:
-        return Suspect(name, how, None, None, shift, department)
-    return Suspect(name, how, flat[0], flat[1], shift, department)
+        return Suspect(name, how, None, None, shift, department, why, cause)
+    return Suspect(name, how, flat[0], flat[1], shift, department, why, cause)
 
 
 # --- making the case --------------------------------------------------------------
@@ -366,8 +427,12 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
     rng = Random(seed)
     victims = _victims(db)
     rng.shuffle(victims)
+    # Under a ledger the order stays the shuffle: a victim is any of this
+    # year's natural deaths whose circle holds `MIN_MOTIVES` motives.
+    ledger = _has_ledger(db)
     for name, _died, address, department, shift in victims:
-        circle = _circle(db, rng, name, department, shift)
+        motives = _motives(db, name) if ledger else {}
+        circle = _circle(db, rng, name, department, shift, motives)
         if len(circle) < MIN_CIRCLE:
             continue
         # Accused at their own door, so the door has to mean them: a flat
@@ -375,6 +440,21 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
         # could not say which was meant.
         housed = [s for s in circle if s.flat is not None
                   and _door_names(circle).get(s.flat) == s.name]
+        if ledger:
+            # The motive narrows the circle and the alibis decide it: two
+            # or more had a reason, somebody had none, and the killer is any
+            # one of those with a reason, never the likelier of them.
+            held = [s for s in circle if s.motive]
+            if len(held) < MIN_MOTIVES or len(held) == len(circle):
+                continue
+            housed = [s for s in housed if s.motive]
+            # Every name in the file must be one the killer could be. A
+            # motive-holder sharing a door was never the killer, and a live
+            # grudge is rarer among them (2 of 24 against 53 of 225), so
+            # naming them made the live holders the likelier killers: 32
+            # cases against 24.3 by chance, over 100 seeds.
+            if len(housed) < len(held):
+                continue
         if not housed:
             continue
         killer = rng.choice(housed)
@@ -394,6 +474,9 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
             raise Unfair(f"the clues leave {', '.join(sorted(survivors))} "
                          f"standing; a case needs one")
         return case
+    if ledger:
+        raise Unfair(f"no death this year has a circle of {MIN_CIRCLE} with "
+                     f"{MIN_MOTIVES} motives in it and somebody without one")
     raise Unfair(f"no death this year has a circle of {MIN_CIRCLE}")
 
 
@@ -421,7 +504,14 @@ def _write_premise(case: Case) -> None:
         f"of {case.victim_flat}: found at 0500, natural causes per Judicial. "
         f"The door was not forced.", victim, PLACES[NOTICE]))
 
-    quarrels = "; ".join(f"{s.name} {MOTIVES[s.how]}" for s in case.circle)
+    # Version 3 names everybody with a motive, by name, in one form of
+    # words, so the file narrows the circle and singles out nobody;
+    # everybody had a motive in version 1, and its file is unchanged.
+    circle = sorted(case.circle, key=lambda s: s.name)
+    if any(s.motive for s in circle):
+        quarrels = "; ".join(f"{s.name}, {s.motive}" for s in circle if s.motive)
+    else:
+        quarrels = "; ".join(f"{s.name} {MOTIVES[s.how]}" for s in circle)
     case.clues.append(Clue(
         FILE, "file",
         f"Judicial file on {victim}, persons of interest: {quarrels}.",
@@ -863,13 +953,23 @@ def motive_report(db: sqlite3.Connection, seeds: int) -> str:
                          "AND name = 'participant'").fetchone()[0]
     if not has_log or not db.execute("SELECT COUNT(*) FROM participant").fetchone()[0]:
         return "no event log in this corpus (only --demography 3 has one)"
-    rows: list[tuple[int, int, int, int | None, float, int]] = []
+    rows: list[tuple[int, int, int, int | None, float, int, str]] = []
+    #: (motive-holders, live holders, killer is live, killer the only live)
+    held: list[tuple[int, int, bool, bool]] = []
     for seed in range(seeds):
         try:
             case = generate(db, seed)
         except Unfair:
             continue
         names = {s.name for s in case.circle}
+        # A live edge is what a door says aloud ("I have not forgiven
+        # them"), so it is the tell to measure: uniform would put the
+        # killer among the live as often as live / holders.
+        live = names & {n for (n,) in db.execute(
+            "SELECT subject FROM edge WHERE source = ? AND object = ? "
+            "AND relation IN (?, ?)", (schema.SOURCE, case.victim, GRUDGE, OWES))}
+        holders = sum(s.motive is not None for s in case.circle)
+        held.append((holders, len(live), case.killer in live, live == {case.killer}))
         shared = {p for (p,) in db.execute(
             "SELECT DISTINCT b.person FROM participant a JOIN participant b "
             "ON b.source = a.source AND b.event = a.event AND b.person <> a.person "
@@ -884,11 +984,28 @@ def motive_report(db: sqlite3.Connection, seeds: int) -> str:
                                "AND person = ?", (schema.SOURCE, n)).fetchone()[0] > 0
                     for n in names)
         rows.append((len(names & shared), int(case.killer in shared), events,
-                     None if last is None else died - last, died - born, named))
+                     None if last is None else died - last, died - born, named,
+                     case.victim))
     if not rows:
         return f"0 cases from {seeds} seeds"
-    gaps = [gap for *_, gap, _, _ in rows if gap is not None]
-    return (f"{len(rows)} cases from {seeds} seeds\n"
+    gaps = [r[3] for r in rows if r[3] is not None]
+    lines = ""
+    if any(h[0] for h in held):
+        spread = sorted(Counter(h[0] for h in held).items())
+        lone = [h for h in held if h[1] == 1]
+        lines = (
+            f"  motive-holders in the circle: "
+            f"{', '.join(f'{k}: {n}' for k, n in spread)} "
+            f"(mean {statistics.mean(h[0] for h in held):.2f}); the file names "
+            f"exactly 2 in {sum(h[0] == 2 for h in held)}\n"
+            f"  live grudge or debt holders: {statistics.mean(h[1] for h in held):.2f} "
+            f"a case; the killer is one in {sum(h[2] for h in held)} cases, "
+            f"against {sum(h[1] / h[0] for h in held if h[0]):.1f} if the live "
+            f"were no likelier\n"
+            f"  one live holder in {len(lone)} cases, the killer in "
+            f"{sum(h[3] for h in lone)}, against "
+            f"{sum(1 / h[0] for h in lone if h[0]):.1f} by chance\n")
+    return (f"{len(rows)} cases from {seeds} seeds\n" + lines +
             f"  suspects named in an event with the victim: "
             f"{statistics.mean(r[0] for r in rows):.2f} a case, in "
             f"{sum(r[0] > 0 for r in rows)} cases; the killer {sum(r[1] for r in rows)} "
@@ -898,7 +1015,8 @@ def motive_report(db: sqlite3.Connection, seeds: int) -> str:
             f"latest a median {statistics.median(gaps) if gaps else 0:.0f} years "
             f"before the death\n"
             f"  suspects named in any event: "
-            f"{statistics.mean(r[5] for r in rows):.2f} a case")
+            f"{statistics.mean(r[5] for r in rows):.2f} a case\n"
+            f"  {len({r[6] for r in rows})} different victims")
 
 
 def main() -> int:

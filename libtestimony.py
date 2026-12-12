@@ -82,6 +82,17 @@ PATHS: tuple[Path, ...] = (
          "We had the same parents."),
     Path("parent-in-law", (("spouse_of", False), ("father_is", False)),
          "My wife's father, or my husband's. Family, either way."),
+    # A grudge or a debt is said before the neighbour or the crew it formed
+    # between, because a witness who says "next door" when they mean "I
+    # have not forgiven them" is hiding the one thing worth asking about.
+    # Only a version 3 silo carries these (`data/silo/motives.py`); a card
+    # without them leaves the four out.
+    Path("grudge", (("bears_grudge_against", False),),
+         "I have not forgiven them, and I will not."),
+    Path("debtor", (("owes", False),), "We owe them. We will pay it back."),
+    Path("grudged", (("bears_grudge_against", True),),
+         "They have something against us. Ask them what."),
+    Path("creditor", (("owes", True),), "They owe us, and they know it."),
     Path("housemate", (("lives_at", False), ("lives_at", True)),
          "Under this roof."),
     # Next door, four ways: the flat beside mine clockwise and the one it is

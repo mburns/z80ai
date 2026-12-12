@@ -249,6 +249,123 @@ def test_a_child_in_the_household_is_never_a_suspect(tmp_path):
     conn.close()
 
 
+#: Version 3's ledger, by hand: (event, title, kind, cause, the suspect, their
+#: role, the table, whether the suspect holds it). The victim holds the
+#: grudge from the old dispute, faded long since, and the loan was repaid;
+#: neither has an edge on the card, and both are motives.
+LEDGER = (
+    (1, "Dispute in Year 190", "Dispute", "noise through the wall",
+     NEIGHBOURS[0], "party", "grudge", False),
+    (2, "Ration loan in Year 218", "Ration loan", "a month's rations",
+     COLLEAGUES[1], "borrower", "debt", True),
+)
+
+
+def _grudges(conn: sqlite3.Connection, rows=LEDGER) -> None:
+    for event, title, kind, cause, other, role, table, theirs in rows:
+        year = int(title[-3:])
+        conn.execute("INSERT INTO event (source, id, title, year, kind, place, cause) "
+                     "VALUES (?, ?, ?, ?, ?, 'Level 7', ?)",
+                     (SOURCE, event, title, year, kind, cause))
+        conn.executemany("INSERT INTO participant (source, event, person, role) "
+                         "VALUES (?, ?, ?, ?)",
+                         [(SOURCE, event, other, role),
+                          (SOURCE, event, VICTIM, "lender" if table == "debt" else role)])
+        holder, target = (other, VICTIM) if theirs else (VICTIM, other)
+        if table == "grudge":
+            conn.execute("INSERT INTO grudge (source, holder, target, year, cause, weight) "
+                         "VALUES (?, ?, ?, ?, ?, 0.5)", (SOURCE, holder, target, year, event))
+        else:
+            conn.execute("INSERT INTO debt (source, debtor, creditor, year, cause, settled, "
+                         "how) VALUES (?, ?, ?, ?, ?, 219, 'repaid')",
+                         (SOURCE, holder, target, year, event))
+    conn.commit()
+
+
+@pytest.fixture(scope="module")
+def ledger_case(tmp_path_factory):
+    conn = _database(tmp_path_factory.mktemp("ledger"))
+    _grudges(conn)
+    yield cases.generate(conn, seed=3)
+    conn.close()
+
+
+def test_with_a_ledger_any_grudge_or_debt_ever_is_a_motive(ledger_case):
+    """Issue #127, as reviewed: a motive is any grudge or debt ever held
+    between the two, either way round, faded or repaid. Two of the six had
+    one, and the killer is one of them; the alibis decide which."""
+    motives = {s.name: s.motive for s in ledger_case.circle}
+    assert motives[NEIGHBOURS[0]] == ("named with the deceased in the Dispute in Year 190, "
+                                      "over noise through the wall")
+    assert motives[COLLEAGUES[1]] == ("named with the deceased in the Ration loan in "
+                                      "Year 218, over a month's rations")
+    assert [n for n, m in motives.items() if m is None] == sorted(
+        {SPOUSE, NEIGHBOURS[1], COLLEAGUES[0], COMMITTEE})
+    assert ledger_case.killer in {NEIGHBOURS[0], COLLEAGUES[1]}
+    assert ledger_case.survivors() == {ledger_case.killer}
+
+
+def test_with_a_ledger_the_file_names_every_motive_by_name(ledger_case):
+    dossier = next(c.text for c in ledger_case.clues if c.kind == cases.FILE)
+    assert dossier.endswith(
+        f"persons of interest: {NEIGHBOURS[0]}, named with the deceased in the "
+        f"Dispute in Year 190, over noise through the wall; {COLLEAGUES[1]}, named with "
+        f"the deceased in the Ration loan in Year 218, over a month's rations.")
+    assert "no motive on file" in ledger_case.sheet()
+
+
+def test_with_a_ledger_one_motive_is_not_a_case(tmp_path):
+    """One motive-holder would be the answer; the generator refuses."""
+    conn = _database(tmp_path)
+    _grudges(conn, LEDGER[:1])
+    with pytest.raises(cases.Unfair, match="2 motives"):
+        cases.generate(conn, seed=3)
+    conn.close()
+
+
+def _lodger(conn: sqlite3.Connection, name: str, bearing: int, ring: str) -> None:
+    """A second working adult in a neighbour's flat, so two suspects share
+    one door."""
+    for prop, value, num in (("born", "162", 162), ("department", "IT", None),
+                             ("shift", "Second Shift", None), ("occupation", "Hand", None),
+                             ("sex", "man", None),
+                             ("address", schema.address(FLOOR, bearing, ring), None)):
+        conn.execute("INSERT INTO fact (source, subject, property, ordinal, value, "
+                     "kind, num) VALUES (?, ?, ?, 0, ?, ?, ?)",
+                     (SOURCE, name, prop, value, "number" if num is not None else "text", num))
+    conn.execute("INSERT INTO article (source, title, lead) VALUES (?, ?, ?)",
+                 (SOURCE, name, f"{name} is a person of Silo 18."))
+    conn.execute("INSERT INTO residence (source, person, floor, bearing, ring, since, "
+                 "until) VALUES (?, ?, ?, ?, ?, 180, NULL)", (SOURCE, name, FLOOR, bearing, ring))
+
+
+def test_with_a_ledger_a_motive_behind_a_shared_door_passes_the_victim_over(tmp_path):
+    """Two motive-holders behind one door could neither be accused there,
+    so neither is ever the killer - and naming them in the file would point
+    away from them. The only victim is passed over, though Fay alone
+    behind her door has a motive and could have been drawn."""
+    conn = _database(tmp_path)
+    lodger = "Ned V. Reyes"
+    _lodger(conn, lodger, 30, "A")
+    _grudges(conn, (*LEDGER, (3, "Dispute in Year 200", "Dispute", "a flat", lodger,
+                              "party", "grudge", True)))
+    with pytest.raises(cases.Unfair, match="no death this year"):
+        cases.generate(conn, seed=3)
+    conn.close()
+
+
+def test_with_a_ledger_a_circle_where_everybody_has_a_motive_is_refused(tmp_path):
+    """If all six had a motive, the motive would narrow nothing."""
+    conn = _database(tmp_path)
+    everybody = [(10 + i, f"Dispute in Year {200 + i}", "Dispute", "a flat", name,
+                  "party", "grudge", True)
+                 for i, name in enumerate((SPOUSE, NEIGHBOURS[1], COLLEAGUES[0], COMMITTEE))]
+    _grudges(conn, (*LEDGER, *everybody))
+    with pytest.raises(cases.Unfair, match="somebody without one"):
+        cases.generate(conn, seed=3)
+    conn.close()
+
+
 def test_a_corpus_with_no_death_is_refused(tmp_path):
     conn = schema.connect(tmp_path / "empty.db", migrate=True)
     with pytest.raises(cases.Unfair, match="nobody"):

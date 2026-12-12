@@ -52,6 +52,7 @@ from random import Random
 
 import economy
 import generate as g
+import motives
 import schema
 from generate import NOW, SHIFTS, Cohort, Event, Person, World
 
@@ -63,7 +64,8 @@ Home = tuple[int, int, str]
 #: One `Random` per subsystem. Append, never insert: a stream's seed is its
 #: position.
 STREAMS: tuple[str, ...] = ("founding", "names", "death", "careers", "committees",
-                            "pairing", "births", "moves", "incidents", "school")
+                            "pairing", "births", "moves", "incidents", "school",
+                            "traits", "motives")
 STRIDE = 1_000
 
 # --- death --------------------------------------------------------------------
@@ -201,10 +203,11 @@ TITLE_DEPARTMENT: dict[str, str] = {
 #: Event kinds, which are also article titles. "Cleaning" is already a fate,
 #: so the event is the sending.
 INJURY, ACCIDENT, SENDING, TRANSFERRED = "Injury", "Fatal accident", "Sending to clean", "Transfer"
-#: The storyteller: about one notable incident a year, of these kinds.
-STORY: dict[str, float] = {"Rockfall": 2, "Fire": 2, "Pump failure": 2,
-                           "Theft": 3, "Dispute": 3}
-STORY_RATE = 1.0
+#: The storyteller: one notable incident every other year, of these kinds.
+#: Thefts and disputes were here too; they are people's doing, so
+#: `motives.Ledger` draws them from traits and who meets whom.
+STORY: dict[str, float] = {"Rockfall": 2, "Fire": 2, "Pump failure": 2}
+STORY_RATE = 0.5
 CAUSES: dict[str, tuple[str, ...]] = {
     "Mining": ("loose rock", "a drill", "a haulage cart"),
     "Mechanical": ("a machine", "a burn", "a fall"),
@@ -217,19 +220,20 @@ CAUSES: dict[str, tuple[str, ...]] = {
     "Rockfall": ("a ceiling gave way", "a blasting error"),
     "Fire": ("old wiring", "a stove", "solvent"),
     "Pump failure": ("a seal", "a bearing", "silt"),
-    "Theft": ("rations", "chits", "tools", "a ring"),
-    "Dispute": ("water rations", "a flat", "a promotion", "a marriage"),
     SENDING: ("asked to clean", "sentenced"),
 }
 #: The most people named in one report, for the incidents that take a crew
 #: or a corridor.
 WITNESSES = 3
 CORRIDOR = 8
-EVENT_KINDS: tuple[str, ...] = (INJURY, ACCIDENT, SENDING, TRANSFERRED, *STORY)
-#: The kinds that become articles and edges. Every event is in the `event`
-#: and `participant` tables; an injury is 98% of them and nobody's motive,
-#: and as an article it cost an FTS row, edges and two lead sentences apiece.
-NOTABLE: frozenset[str] = frozenset(EVENT_KINDS) - {INJURY}
+EVENT_KINDS: tuple[str, ...] = (INJURY, ACCIDENT, SENDING, TRANSFERRED, *STORY,
+                                *motives.KINDS)
+#: The kinds that always become articles and edges. Every event is in the
+#: `event` and `participant` tables; an injury is most of them and nobody's
+#: motive, and as an article it cost an FTS row, edges and two lead sentences
+#: apiece. A theft, a dispute, a loan or an appointment is an article only
+#: when it is the cause of a grudge or a debt the card carries.
+NOTABLE: frozenset[str] = frozenset(EVENT_KINDS) - {INJURY} - set(motives.KINDS)
 #: Roles a child may hold. Every other role is somebody doing something.
 PASSIVE: frozenset[str] = frozenset({"resident"})
 
@@ -382,13 +386,17 @@ class History:
         #: Founding only: a founding mother's index -> her household's.
         self.couple_of: dict[int, int] = {}
         self.had: set[tuple[int, int]] = set()
+        #: Possessions, grudges and debts; it runs only with the incidents.
+        self.ledger = motives.Ledger(self)
 
     # --- people -------------------------------------------------------------
 
     def _person(self, rng: Random, male: bool, surname: str, generation: int,
-                born: int) -> Person:
+                born: int, parents: tuple[Person, Person] | None = None) -> Person:
         p = self.names.person(self.rng["names"], len(self.people), male, surname,
                               generation, born)
+        p.traits = (motives.inherited_traits(self.rng["traits"], *parents) if parents
+                    else motives.founder_traits(self.rng["traits"]))
         self.people.append(p)
         self.alive[p.index] = p
         self.born_in.setdefault(born, []).append(p)
@@ -405,7 +413,8 @@ class History:
         return None
 
     def _event(self, year: int, kind: str, place: str, cause: str,
-               roles: list[tuple[Person, str]]) -> None:
+               roles: list[tuple[Person, str]]) -> int:
+        """Write a report; its index in `events`."""
         young = [(p.name, role) for p, role in roles
                  if role not in PASSIVE and year - p.born < RESPONSIBLE]
         if young:
@@ -418,6 +427,7 @@ class History:
         self.events.append(event)
         for p, role in roles:
             p.events.append((event.index, role))
+        return event.index
 
     # --- housing ------------------------------------------------------------
 
@@ -498,6 +508,8 @@ class History:
             elif age >= APPRENTICE:
                 self.apprentice[p.index] = self._short(careers)
         self._appoint(careers, 0)
+        if self.incidents:
+            self.ledger.found()
 
     def _found_child(self, rng: Random, born: int, male: bool, trait: float,
                      by_mother: dict[int, list[tuple[Person, Person]]],
@@ -512,7 +524,8 @@ class History:
             rng.choice(households).append(child)
             return
         father, mother = rng.choice(fits)
-        child = self._person(rng, male, father.surname, father.generation + 1, born)
+        child = self._person(rng, male, father.surname, father.generation + 1, born,
+                             (father, mother))
         child.longevity = trait
         child.father, child.mother = father.index, mother.index
         father.children.append(child.index)
@@ -536,6 +549,7 @@ class History:
             self._year_moves(year, deaths)
             if self.incidents:
                 self._year_incidents(year, deaths)
+                self.ledger.year(year, [p for p, _, _ in deaths])
             self.flats.settle()
             self.deaths_last = len(deaths)
             self.census.append((year, len(self.alive), len(self.people) - births_before,
@@ -695,6 +709,11 @@ class History:
                 holder = rng.choice(pool)
                 self.people[holder].job = title
                 held.append(holder)
+                # The eldest left in the pool was next in line, and knows it.
+                others = [i for i in pool if i != holder]
+                if self.incidents and year and others:
+                    passed = min(others, key=lambda i: (self.people[i].born, i))
+                    self.ledger.appointed.append((year, title, dept, holder, passed))
 
     # --- committees ---------------------------------------------------------
 
@@ -810,7 +829,7 @@ class History:
             if rng.random() >= BIRTH_SUCCESS:
                 continue
             child = self._person(rng, rng.random() < 0.5, father.surname,
-                                 father.generation + 1, year)
+                                 father.generation + 1, year, (father, mother))
             child.longevity = _clip(0.5 + (father.longevity + mother.longevity - 1) / 4
                                     + rng.gauss(0, LONGEVITY_SD))
             child.father, child.mother = father.index, mother.index
@@ -874,8 +893,10 @@ class History:
             elif cause == CLEANED:
                 officers = [(self.people[i], t.lower()) for t in ("Sheriff", "Judge")
                             for i in self.holders[t]]
-                self._event(year, SENDING, g.level(1), rng.choice(CAUSES[SENDING]),
-                            [(p, "cleaned"), *officers])
+                named = {p.index} | {q.index for q, _ in officers}
+                self.ledger.sent(self._event(
+                    year, SENDING, g.level(1), rng.choice(CAUSES[SENDING]),
+                    [(p, "cleaned"), *officers, *self.ledger.blamed(p, year, named)]))
         for _ in range(_poisson(rng, STORY_RATE)):
             kind = rng.choices(list(STORY), weights=list(STORY.values()))[0]
             self._story(rng, year, kind)
@@ -887,7 +908,7 @@ class History:
 
     def _story(self, rng: Random, year: int, kind: str) -> None:
         """One notable incident, with the people it touched drawn from the
-        graph: a crew, a corridor, a committee, a household."""
+        graph: a crew or a corridor."""
         cause = rng.choice(CAUSES[kind])
         if kind in ("Rockfall", "Pump failure"):
             dept = "Mining" if kind == "Rockfall" else "Water Treatment"
@@ -909,23 +930,6 @@ class History:
             named = rng.sample(corridor, min(CORRIDOR, len(corridor)))
             self._event(year, kind, g.level(floor), cause,
                         [(self.people[i], "resident") for i in sorted(named)])
-        elif kind == "Theft" and p.home is not None:
-            others = sorted((self.crews.get(p.crew, set())
-                             | self.flats.occupants.get(p.home, set())) - {p.index})
-            others = [i for i in others if i in self.alive
-                      and year - self.people[i].born >= RESPONSIBLE] or living
-            accused = self.people[rng.choice(others)]
-            if accused is not p:
-                self._event(year, kind, schema.address(*p.home), cause,
-                            [(p, "victim"), (accused, "accused")])
-        elif kind == "Dispute":
-            sitting = [(name, [s.holder for s in seats if s.holder is not None])
-                       for name, seats in self.seats.items()]
-            sitting = [(n, m) for n, m in sitting if len(m) >= 2]
-            if sitting:
-                name, members = rng.choice(sitting)
-                a, b = rng.sample(members, 2)
-                self._event(year, kind, name, cause, [(a, "party"), (b, "party")])
 
     # --- the present --------------------------------------------------------
 
@@ -943,6 +947,8 @@ class History:
         world.events = self.events
         world.census = self.census
         world.crew_joined = self.crew_since
+        self.ledger.settle(NOW)
+        world.ledger = self.ledger
         crews = {n: c for n, c in self.cohorts.items()
                  if c.kind != "crew" or self.crews.get(n)}
         world.cohorts.update(crews)
@@ -972,9 +978,10 @@ def simulate(seed: int, target: int, incidents: bool = True) -> World:
 # article - a notable event, a year, or a place that is already one - because
 # an edge to a title with no article is dropped from the card without a word.
 #
-# Only the `NOTABLE` kinds become articles. The title already says the kind
-# and the year ("Rockfall in Year 132"), so the event's only edge out is
-# `event_at`; a hub edge to the kind or the year would be the title again.
+# Only the `NOTABLE` kinds, and the causes of live grudges and debts, become
+# articles. The title already says the kind and the year ("Rockfall in Year
+# 132"), so the event's only edge out is `event_at`; a hub edge to the kind or
+# the year would be the title again.
 
 Article = tuple[str, str, str]
 Edge = tuple[str, str, str, str]
@@ -985,9 +992,15 @@ def years(world: World) -> set[int]:
     return {p.retired for p in world.people if p.retired is not None}
 
 
+def articled(world: World, e: Event) -> bool:
+    """Whether an event is an article: a `NOTABLE` kind, or the cause of a
+    grudge or a debt the card carries."""
+    return e.kind in NOTABLE or (world.ledger is not None and e.index in world.ledger.causes)
+
+
 def _notable(world: World, p: Person) -> list[tuple[Event, str]]:
     return [(world.events[i], role) for i, role in p.events
-            if world.events[i].kind in NOTABLE]
+            if articled(world, world.events[i])]
 
 
 def lead(world: World, p: Person) -> list[str]:
@@ -997,12 +1010,13 @@ def lead(world: World, p: Person) -> list[str]:
     out = [f"{who} retired in year {p.retired}."] if p.retired is not None else []
     out += [f"{who} is named in the report of the {e.title} as {role}."
             for e, role in _notable(world, p)]
-    return out
+    return out + motives.lead(world, p)
 
 
 def person_edges(world: World, p: Person) -> list[tuple[str, str]]:
     out = [("retired_in_year", g.year(p.retired))] if p.retired is not None else []
-    return out + [("took_part_in", e.title) for e, _ in _notable(world, p)]
+    out += [("took_part_in", e.title) for e, _ in _notable(world, p)]
+    return out + motives.person_edges(world, p)
 
 
 def corpus(world: World) -> tuple[list[Article], list[Edge], list[Article]]:
@@ -1012,14 +1026,15 @@ def corpus(world: World) -> tuple[list[Article], list[Edge], list[Article]]:
     edges: list[Edge] = []
     types: list[Article] = []
     for e in world.events:
-        if e.kind not in NOTABLE:
+        if not articled(world, e):
             continue
         named = ", ".join(f"{world.people[i].name} ({role})" for i, role in e.roles)
         articles.append((source, e.title, f"The {e.title} happened at {e.place}: "
                                           f"{e.cause}. Named in the report: {named}."))
         types.append((source, "event", e.title))
         edges.append((source, e.title, "event_at", e.place))
-    return articles, edges, types
+    more, kinds = motives.corpus(world)
+    return articles + more, edges, types + kinds
 
 
 def store(db: sqlite3.Connection, world: World) -> None:
@@ -1039,3 +1054,4 @@ def store(db: sqlite3.Connection, world: World) -> None:
         "INSERT INTO participant (source, event, person, role) VALUES (?, ?, ?, ?)",
         [(source, e.index, world.people[i].name, role)
          for e in world.events for i, role in e.roles])
+    motives.store(db, world)

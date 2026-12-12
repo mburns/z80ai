@@ -2588,12 +2588,14 @@ is 38,139 people.
   machinery trades 0.05, Supply and Recycling 0.04, Farms 0.03 and
   Cafeteria 0.02. A crewmate is named as a witness. A fatal accident names
   the dead and up to three of their crew. A cleaning names the Sheriff and
-  the Judge. A storyteller adds about one notable incident a year: a
-  rockfall or a pump failure takes a whole crew, a fire takes a corridor, a
-  theft takes a victim and someone from their crew or flat, and a dispute
-  takes two members of a committee. Nobody under 16 is named in any role
-  but a fire's resident. A theft once accused a baby who shared the
-  victim's flat, and `History._event` now refuses that outright.
+  the Judge, and since #127 the adult kin and whoever last accused the
+  cleaned. A storyteller adds a notable incident every other year: a
+  rockfall or a pump failure takes a whole crew and a fire takes a
+  corridor. Thefts, disputes, ration loans and appointments are people's
+  doing, and are drawn from their traits and who they meet; see "What
+  people keep" below. Nobody under 16 is named in any role but a fire's
+  resident. A theft once accused a baby who shared the victim's flat, and
+  `History._event` now refuses that outright.
 
 Every subsystem draws from its own `Random`, seeded `seed × 1000 + i`, where
 `i` is the subsystem's place in `history.STREAMS`. Python's tuple hash is
@@ -2829,7 +2831,10 @@ to 7 answers and every one beyond does not.
 
 ### What happened
 
-Events at seed 18, with seeds 1 to 4 in brackets:
+Events at seed 18, with seeds 1 to 4 in brackets, as #134 measured them.
+Since #127 thefts and disputes are no longer the storyteller's: there are
+about 70 thefts and 130 disputes a year where there was one of each every
+four or five years. See "What people keep".
 
 | kind | events |
 |---|---:|
@@ -2910,7 +2915,8 @@ since dead. The suspects are the living who were close, and their events
 are their own: 2.70 of the 4.6 in a circle (2.39) are named in some event,
 just not one with the victim. An event
 shared with the victim needs a victim who still works, or an event kind that
-lasts, such as a grudge, a debt or an inheritance. Neither is in the log yet.
+lasts, such as a grudge, a debt or an inheritance. Neither was in the log
+then. They are now; see "What people keep" for the same report after.
 
 ### The card
 
@@ -2974,13 +2980,257 @@ What it is not:
   crew somebody left is not a row.
 - **A birth does not move a family.** A flat has no size, so a bigger
   allocation would mean nothing. The newborn moves in with the mother.
-- **No grudges.** Events are what happened, not what anybody felt about
-  them, and `cases.py` does not read them yet.
 - **No planting.** `--plant` with `--demography 3` is refused. `plant._purge`
   moves deaths earlier, which would leave a participant named in an event
   after their death, or a tenancy that outlives its tenant: contradictions
   nobody planted and the key would not list. Making it history-aware means
   moving or dropping those events and tenancies with the death.
+
+## What people keep
+
+```bash
+python data/silo/generate.py --demography 3 --db silo3.db
+python data/silo/cases.py --db silo3.db --seeds 100 --motive-report
+```
+
+Version 3's event log said what happened to whom, and a case could find no
+motive in it: 0.01 suspects a case had shared an event with the victim. A
+Christie plot runs on what people keep, such as the debt, the grudge and the
+inheritance. So `motives.py` gives version 3's people those things, formed
+only between people who actually meet: a crew, a household, the flats on
+either side and across the corridor, and a committee. Parameters are after
+SimSilo (MIT, Copyright (c) 2026 Michael Burns and SimSilo contributors),
+adapted to a yearly tick.
+
+- **Traits.** Thrift, temper, piety and curiosity. A founder draws each
+  from N(0.5, 0.15), and a child gets the mean of its parents plus
+  N(0, 0.08), clipped to [0.05, 0.95], as SimSilo's `Genome::inherit` does.
+  Child and mid-parent correlate at 0.70 to 0.73, trait by trait, in the
+  600-person test corpus. They are drawn on
+  a stream of their own, so switching the incidents off moves none of them,
+  and they are written to the `trait` table as levels of 0 to 3. They
+  decide who does what. Temper drives disputes, and want of thrift drives
+  borrowing. The two together drive theft, and thrift drives repayment.
+  Piety and curiosity decide whether an heir hands in a forbidden thing.
+- **Theft.** SimSilo's rate is 0.005 a week at full discontent, times
+  discontent squared, for adults whose mood is below 0.3, and half of
+  thefts are caught. We have no mood, so discontent is the mean of temper
+  and the want of thrift, plus 0.15 times the grudges the person already
+  holds, counted up to 1. A thief robs somebody they meet, three times as often somebody
+  holding a thing, and takes the thing half the time. If caught, the victim
+  holds a grudge of 0.6 against the thief, and the thief holds one of 0.3
+  (SimSilo's weight for the cells) against whoever reported them. If not
+  caught, the report names only the victim, and the thing passes to the
+  thief.
+- **Disputes and loans.** A dispute happens at 1.5% a year at the mean
+  temper, scaled by (temper / 0.5)², with somebody met, weighted toward the
+  hot-tempered. Each party holds a grudge of 0.5. A ration loan happens at
+  2% a year at the mean thrift, scaled by ((1 − thrift) / 0.5)², from
+  somebody met, weighted toward the thrifty. It is repaid each year at
+  0.15 + 0.5 × thrift, or it ends with a death.
+- **Passed over.** When a capped title is filled, the eldest of the others
+  in the pool was next in line. They hold a grudge of 0.4 against the
+  appointee, from an `Appointment` event naming both.
+- **Cleanings.** The report of a sending now names the adult kin and
+  whoever last reported the cleaned for a theft. The kin hold a grudge of
+  1.0, SimSilo's weight, against that accuser, or against the Sheriff when
+  there is none. Cleanings are still drawn by the death stream, and the
+  third caught theft is not one. An incident that killed people would move
+  the Lottery.
+- **Fading.** SimSilo fades a grudge at 2% a week, two thirds of it a year,
+  so a motive would be gone before a case could find it. Ours halve every
+  ten years. A pair's grudge is live while its summed strength is at least
+  0.25: 20 years for a cleaning, 10 for a quarrel, 2.6 for the cells. A
+  debt is live while it is outstanding.
+- **Things.** A canon of 294 things per 10,000 is dealt to the founders: 100
+  watches, 60 books and 40 relics from before (the Pact forbids those two),
+  80 ration cards in somebody else's name, and 14 store keys. At a death a
+  thing goes to the living spouse, then the eldest living child, and
+  otherwise to the store, which issues it again the next year. A forbidden
+  thing nobody inherits is found by somebody the dead knew. An heir or a
+  finder keeps a forbidden thing at 0.8 × (curiosity + 1 − piety), and
+  otherwise hands it in to be destroyed. An heir keeps drawing on a ration
+  card at 1 − piety. Every holding is a row in `possession`, half-open, with
+  how it came: founding, inherited, found, issued or stolen. They do not
+  wear out, which SimSilo's heirlooms do.
+- **Secrets.** A thing held against a record that says otherwise. That is
+  `plant.py`'s shape, but lived rather than planted. The `secret` table has
+  three kinds. One is a thief holding what the theft report says was never
+  recovered. One is a book or relic the Judicial register says was handed
+  in and destroyed. One is a dead spouse's or parent's ration card the
+  Supply ledger says was drawn on last year. Each row is the fact and the record, in
+  words. No case reads them yet.
+
+The tables are `trait`, `item`, `possession`, `grudge` (holder, target,
+year, cause event, weight), `debt` (debtor, creditor, year, cause event,
+settled, how) and `secret`. The card carries three new relations, for the
+live ones only. `bears_grudge_against` and `owes` go from a living holder to
+a target who is alive or died in the last five years, and `owns` goes from
+a living holder to a thing. Each has a lead sentence citing its event ("She
+bears a grudge against X, from the Dispute in Year 214"), the latest event
+behind the pair's grudges. A theft, dispute, loan or appointment becomes an
+article only when something cites it, as an injury never does: a live edge,
+or a case's Judicial file. For the second, every pair of one of the last
+year's natural deaths and somebody alive, with any grudge or debt between
+them ever, has its latest event made an article (`Ledger._citable`), by the
+same rule `cases._motives` picks it with. Every thing is an article.
+
+Since this went in, version 3's incident stream draws differently. Thefts
+and disputes left the storyteller's `STORY`, and `STORY_RATE` went from 1.0
+to 0.5 to keep rockfalls, fires and pump failures at the same rate, so the
+injuries and rockfalls of a given seed are not the ones #134 measured.
+Nobody is born, dies, marries, works or moves differently.
+
+At seed 18, with seeds 1 to 4 in brackets:
+
+| | |
+|---|---:|
+| thefts | 15,214 (14,099-16,149) |
+| disputes | 28,473 (26,891-27,901) |
+| ration loans | 37,093 (36,344-37,163) |
+| appointments with somebody passed over | 230 (219-227) |
+| grudges ever held | 72,579 |
+| live `bears_grudge_against` edges | 2,910 (2,736-2,842) |
+| live `owes` edges | 440 (392-448) |
+| things held by the living (`owns`) | 210 of 294 (205-210) |
+| secrets still kept | 56: 23 stolen, 16 kept, 17 drawn (50-62) |
+| events made articles by a live edge or a case's file | 2,372 (2,188-2,284) |
+
+Measured on main after #142 and #147, which changed version 3's careers and
+so everybody's history after them.
+
+### Does a case have a motive now?
+
+Motive narrows the circle and the alibis decide it. Nothing a player can
+see about motive may single out the killer. With a ledger in the corpus:
+
+- **A motive** is any grudge or debt ever held between the victim and a
+  suspect, either way round, faded and repaid included, read from the
+  `grudge` and `debt` tables rather than the live edges.
+- **A case needs two motive-holders** in the circle, and somebody without
+  one. Victims are this year's natural deaths in the seed's shuffled order,
+  unweighted; one whose circle does not qualify is passed over. Within each
+  tier of the circle, motive-holders come first.
+- **The killer** is drawn uniformly from the motive-holders, not weighted
+  toward a live grudge. Each of them has to be able to be the killer:
+  housed, and alone behind their own door (#135). A circle where a
+  motive-holder shares a door is passed over. Naming such a person made a
+  tell. They were never the killer, and only 2 of 24 held a live grudge
+  against 53 of 225 of the rest. So in the file the live holders were the
+  likelier killers: 32 cases against 24.3 by chance.
+- **The Judicial file names every motive-holder**, sorted by name, each in
+  the same words with the latest event between the two. At seed 0 it names
+  three: "Bryan U. Francis, named with the deceased in the Dispute in Year
+  204 (37), over water rations", the same for Heather X. Medina with a
+  dispute of Year 181, and for James F. Mcdowell, the killer, with one of
+  Year 199. It gives no strength, says nothing of who held what, and does
+  not say whether the grudge is live. Every event it cites is an article,
+  so `LOOKUP` reaches it.
+- **The proof is unchanged.** Every innocent still has an alibi, and
+  `survivors` reads them as before.
+
+Version 1 has no ledger, so it makes the cases it made. The sheets and clues
+of seeds 0 to 29 on the version 1 database hash the same as main's, and
+`case7` is unmoved.
+
+The first design read only the live edges, and the review measured what
+that cost, on the corpus before #142. In 72 of 100 cases the file named
+exactly one person, and it was always the killer. Only 26 of the 131 deaths
+could be a victim, which gave 22 different victims, one of them 12 times.
+Requiring two live holders would have left four victims.
+
+Over 100 seeds at seed 18 and 10,000, main and now:
+
+| | main | now |
+|---|---:|---:|
+| cases made / refused | 100 / 0 | 100 / 0 |
+| circle | 4.6 (4 to 6) | 4.8 (4 to 6) |
+| the spouse did it | 12% | 10% |
+| motive-holders in the circle | everybody | 2.46: 2 in 62 cases, 3 in 30, 4 in 8 |
+| the file names exactly two | - | 62 |
+| the file names exactly one, the killer | - | 0 |
+| live holders in the circle | 0 | 0.57 |
+| the killer is a live holder | - | 30, against 25.5 by chance |
+| the killer is the only live holder | - | 18 of the 31 with one, against 14.0 by chance |
+| suspects named in an event with the victim | 0.00 | 2.46 |
+| victims named in any event | 67 | 100 |
+| the victim's latest event, before the death | median 26 years | median 8 |
+| victims' mean age | 82.0 | 80.0 |
+| different victims | 65 | 43 |
+
+A door says a live grudge aloud ("I have not forgiven them"), so the live
+holders are the tell to measure. If the killer were likelier to be live,
+the door would give them away. Nothing in the draw makes them likelier:
+the killer is uniform over the very names the file gives. Over these 100
+seeds the killer was a live holder in 30 cases where a uniform draw
+expects 25.5, about one standard deviation over. Over 400 seeds it was 79
+against 74.3, under two thirds of one, so nothing is fixed for it. Victims are 43
+different against main's 65, because a death needs two motive-holders, all
+of them able to be the killer, in reach.
+
+### What it costs
+
+The card at seed 18, built as #134's was, with the same classifier, on
+main and on this branch:
+
+| | main | with #127 | |
+|---|---:|---:|---:|
+| `SILO.IDX` | 7,142,079 | 7,308,205 | +166,126 |
+| `SILO.DAT` | 5,213,765 | 5,889,435 | +675,670 |
+| `SILO.GRF` | 7,916,245 | 8,073,207 | +156,962 |
+| `SILO.NAM` | 759,637 | 782,713 | +23,076 |
+| edges | 543,508 over 24 relations | 554,167 over 27 | +10,659 |
+| articles | 46,264 | 48,828 | +2,564 |
+| `buildworld --floors all` | 865,975 bytes | 865,975 bytes | 0 |
+| `generate.py --demography 3` | 16.8 s, 16.8 s | 23.1 s, 23.8 s | +6.6 s |
+
+The motive edges themselves are 3,560: 2,910 grudges, 440 debts and 210
+things. The rest of the new edges, 7,099, are `took_part_in` and
+`event_at` for the events they and the case files cite. Per living person,
+that is 16 bytes of graph and 68 of text. The generation times were taken
+back to back, alternating, on one machine. The first draft
+named the Sheriff in every caught theft, and the Sheriff's lead came to
+17,686 bytes. The device reads 2,048 packed. A test now holds every lead
+under 2,048.
+
+The doors speak the new edges too. `libtestimony.PATHS` has four more, one
+hop each: "I have not forgiven them", "We owe them", "They have something
+against us" and "They owe us". They are tried after family and before the
+flat next door, because a witness who says "next door" when they mean "I
+have not forgiven them" hides the one thing worth asking. A card without the
+relations leaves them out, so version 1's cards are unchanged.
+
+Over the same 100 cases, `libtestimony.testify` run on the card's edges says
+this when a suspect's door is asked about the victim:
+
+| | the 246 with a motive | the 229 without |
+|---|---:|---:|
+| "I have not forgiven them" | 34 | 0 |
+| "We owe them" | 2 | 0 |
+| "We are married" | 27 | 33 |
+| "Somebody from my department" | 88 | 120 |
+| committee, class | 3 | 12 |
+| "Not a name I know" | 92 | 64 |
+
+So 36 of the 246 motive-holders say something at the door that the file
+does not: their grudge is live. See the table above for whether that
+points at the killer. The live ones under-count, because a forward
+hop lands on the first edge only. That is the device's rule
+(`libtestimony.Path`), so a door says a grudge only when the victim is the
+first person its household holds one against.
+
+What it is not:
+
+- **Traits do not choose the voice.** A door's register is its
+  department's, which the device reads from `works_in`. A register by temper
+  needs a trait on the card and a new branch on the device. Deferred.
+- **Secrets are data.** Nothing in a case reads the `secret` table, and the
+  Voice's seals (#102) do not choose among them yet.
+- **No wear, and no third offence.** Things do not wear out. A third caught
+  theft is not a cleaning, for the reason above.
+- **A victim with fewer than two motives in the circle is skipped, not
+  given them.** A year with no such death would be refused, with the reason.
+  At 10,000 none of 100 seeds is.
 
 ## Reproducing it
 
@@ -3005,6 +3255,7 @@ The card is seven files in this directory, in the order they run:
 | `generate.py` | the simulation, and the writer |
 | `history.py` | `--demography 3`, a silo lived a year at a time |
 | `economy.py` | version 3's titles, their weights and its home levels, mapped from SimSilo |
+| `motives.py` | what its people keep: traits, things, grudges, debts and secrets |
 | `authored.py` | written entries, into the same tables — optional, and re-run after `generate.py` |
 | `questions.py` | what a graph walk can reach, against ground truth |
 | `relationpaths.py` | templated questions, labelled with the path they mean |
