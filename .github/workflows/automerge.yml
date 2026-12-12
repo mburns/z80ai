@@ -1,46 +1,85 @@
 name: automerge
-# Turns on GitHub's native auto-merge (squash, delete the branch) for pull requests
-# the repository owner opens or marks ready. GitHub then merges once the checks that
-# branch protection requires on main have passed. A draft is never scheduled: a draft
-# means "not ready", and `ready_for_review` is the event that schedules it.
-# Contributors' pull requests are left for review and merged by hand.
+# Keeps the owner's ready pull requests moving. Each run sweeps every open,
+# non-draft pull request into main that the owner opened from this repository:
 #
-# The required checks are the guard. If main stopped requiring them, auto-merge would
-# merge at once, so this job refuses to schedule unless some are required.
+# - Auto-merge (squash, delete the branch) is turned on if it is not already, so
+#   GitHub merges once the checks that branch protection requires have passed.
+# - A branch that has fallen behind main is brought up to date. main requires
+#   branches to be up to date, and GitHub's auto-merge does not update them itself,
+#   so without this a pull request stalls after any other one merges.
 #
-# AUTOMERGE_TOKEN (optional): a personal access token with write access to the repo.
-# Without it the built-in GITHUB_TOKEN schedules the merge, and the resulting push to
-# main does not start another workflow run. Workflows started by GITHUB_TOKEN never
-# start new ones, so main gets no CI run of its own after the merge.
+# Drafts are skipped. Marking a pull request ready is what lets it merge.
+# Contributors' pull requests are left alone.
+#
+# The sweep runs on every pull request event, on every push to main, and by hand,
+# so a missed event is healed by the next one. It reads the current state of each
+# pull request rather than the event's payload.
+#
+# The required checks are the guard: if main stopped requiring any, auto-merge would
+# merge at once, so the sweep does nothing.
+#
+# AUTOMERGE_TOKEN (optional) is a fine-grained personal access token with write
+# access to contents, pull requests and actions. Without it the built-in
+# GITHUB_TOKEN is used, and a branch update made with that token starts no
+# workflow. To make up for that, the sweep dispatches ci.yml on the updated
+# branch itself. A merge made with that token also starts no CI run on main.
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
+concurrency:
+  group: automerge
+  cancel-in-progress: false
+
 jobs:
-  schedule:
-    if: >-
-      github.event.pull_request.user.login == github.repository_owner &&
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+  sweep:
     runs-on: ubuntu-latest
     steps:
-      - name: Schedule squash merge when required checks pass
+      - name: Schedule merges and update branches that fell behind
         env:
           GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN || github.token }}
+          USING_PAT: ${{ secrets.AUTOMERGE_TOKEN != '' }}
           REPO: ${{ github.repository }}
-          BASE: ${{ github.event.pull_request.base.ref }}
-          PR: ${{ github.event.pull_request.number }}
+          OWNER: ${{ github.repository_owner }}
         run: |
-          required=$(gh api "repos/$REPO/branches/$BASE" \
+          required=$(gh api "repos/$REPO/branches/main" \
             --jq '.protection.required_status_checks.contexts // [] | length')
           if [ "${required:-0}" = "0" ]; then
-            echo "Branch '$BASE' requires no status checks, so auto-merge would merge"
-            echo "before CI ran. Not scheduling. Pull requests stacked on a feature"
-            echo "branch land here too; they are merged by hand."
+            echo "main requires no status checks, so auto-merge would merge before CI."
+            echo "Not scheduling anything."
             exit 0
           fi
-          gh pr merge "$PR" --repo "$REPO" --auto --squash --delete-branch
+
+          gh pr list --repo "$REPO" --state open --base main --limit 100 \
+            --json number,isDraft,author,headRepositoryOwner,autoMergeRequest,headRefName \
+            --jq '.[] | select(.isDraft | not)
+                      | select(.author.login == env.OWNER)
+                      | select(.headRepositoryOwner.login == env.OWNER)
+                      | [.number, (.autoMergeRequest != null), .headRefName] | @tsv' \
+          | while IFS="$(printf '\t')" read -r num auto ref; do
+            if [ "$auto" != "true" ]; then
+              gh pr merge "$num" --repo "$REPO" --auto --squash --delete-branch \
+                && echo "#$num: auto-merge on" \
+                || echo "::warning::#$num: could not turn on auto-merge"
+            fi
+            behind=$(gh api "repos/$REPO/compare/main...$ref" --jq '.behind_by')
+            if [ "${behind:-0}" -gt 0 ]; then
+              if gh pr update-branch "$num" --repo "$REPO"; then
+                echo "#$num: was $behind behind main, updated"
+                if [ "$USING_PAT" != "true" ]; then
+                  gh workflow run ci.yml --repo "$REPO" --ref "$ref" \
+                    && echo "#$num: CI dispatched on $ref"
+                fi
+              else
+                echo "::warning::#$num: $behind behind main and could not be updated (a conflict?)"
+              fi
+            fi
+          done
