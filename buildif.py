@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import buildinterview
 import buildnotes
 import buildtravel
 import buildwho
@@ -141,6 +142,8 @@ V_GO = V_HELP + 1
 #: dispatcher reaches both with one more jump than a move pays.
 V_NOTES = V_GO + 1
 V_SUSPECTS = V_NOTES + 1
+#: Hold a thing up at somebody's door (`buildinterview`). A turn.
+V_SHOW = V_SUSPECTS + 1
 
 #: Stack margin below the top of SRAM, matching every other Agon build here.
 STACK_MARGIN = 0x1000
@@ -169,7 +172,8 @@ def _words(world: World) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
               ("ASK", V_ASK), ("TALK", V_ASK),
               ("SAVE", V_SAVE), ("RESTORE", V_RESTORE), ("LOAD", V_RESTORE),
               ("KNOCK", V_KNOCK), ("ACCUSE", V_ACCUSE), ("HELP", V_HELP),
-              ("GO", V_GO), ("NOTES", V_NOTES), ("SUSPECTS", V_SUSPECTS)]
+              ("GO", V_GO), ("NOTES", V_NOTES), ("SUSPECTS", V_SUSPECTS),
+              ("SHOW", V_SHOW)]
 
     nouns = [(thing.name.upper(), index)
              for index, thing in enumerate(world.things)]
@@ -316,8 +320,13 @@ def emit_dispatch(b: EZ80Builder, quit_label: str) -> None:
     b.jp_z("DO_HELP")
     b.cp_n(V_GO)
     b.jp_z("DO_GOTO")
-    b.jp_nc("NB_VERB")               # past GO: NOTES or SUSPECTS
+    b.jp_nc("PAST_GO")               # past GO: NOTES, SUSPECTS or SHOW
     b.jp("DO_GO")                    # below LOOK: the id is a direction
+
+    b.label("PAST_GO")
+    b.cp_n(V_SHOW)
+    b.jp_z("DO_SHOW")
+    b.jp("NB_VERB")
 
     b.label("DO_LOOK")
     b.call("DESCRIBE")
@@ -371,7 +380,15 @@ def emit_world_routines(b: EZ80Builder, world: World,
     if testify_label is None:
         testify_label = "TS_NOCARD"
         b.label("TS_NOCARD")
+        if world.interview:
+            # A person of the case answered the door; with no card behind
+            # it, what they have no line for is a shrug, not a closed door.
+            b.ld_a_mem_label("IV_WHO")
+            b.cp_n(libworld.NONE)
+            b.ld_hl_label("IV_SHRUG")
+            b.jr_nz("TS_SAY")
         b.ld_hl_label("MSGNOANSWER")
+        b.label("TS_SAY")
         b.call("PRWRAP")
         b.call("PRNL")
         b.jp("TURN")
@@ -398,6 +415,7 @@ def emit_world_routines(b: EZ80Builder, world: World,
     buildwho.emit_routines(b, world)
     buildtravel.emit_routines(b, world)
     buildnotes.emit_routines(b, V_SUSPECTS)
+    buildinterview.emit_routines(b, world)
 
     b.label("DO_HELP")
     b.ld_hl_label("MSGHELP")
@@ -413,6 +431,7 @@ def emit_world_tables(b: EZ80Builder, world: World) -> None:
     buildwho.emit_tables(b, world)
     buildtravel.emit_tables(b, world)
     buildnotes.emit_tables(b, world)
+    buildinterview.emit_tables(b, world)
 
 
 def emit_world_ram(b: EZ80Builder, world: World,
@@ -428,6 +447,7 @@ def emit_world_ram(b: EZ80Builder, world: World,
     buildwho.emit_ram(b)
     buildtravel.emit_ram(b, world)
     buildnotes.emit_ram(b)
+    buildinterview.emit_ram(b)
 
 
 def _ldptr(b: EZ80Builder) -> None:
@@ -1160,9 +1180,14 @@ def _emit_ask(b: EZ80Builder, world: World, testify_label: str) -> None:
     b.call("COPYSTR")
 
     b.label("ASK_ABOUT")
+    if world.interview:
+        b.call("IV_WHOIS")           # a person of the case, before the rest
     b.ld_a_mem_label("W3LEN")
     b.or_a()
     b.jp_z("ASK_WHAT")
+    if world.interview:
+        b.call("IV_NIGHT")           # where they were, said from the image
+        b.jp_nc("TURN")
     if world.topics:
         b.ld_hl_label("TOPICW")
         b.ld_de_label("W3")
@@ -1210,6 +1235,13 @@ def _emit_ask(b: EZ80Builder, world: World, testify_label: str) -> None:
     b.call("DOORID")
     b.jp_c("AD_NAME")
     b.call("DOORSUBJ")
+    # An empty flat names nobody. Said here rather than by `AD_WHOM` reading
+    # the byte at address 0, which the emulator holds zero and a real Agon
+    # holds MOS.
+    b.ld_de_nn(0)
+    b.or_a()
+    b.sbc_hl_de()
+    b.jp_z("ASK_NOSUBJECT")
     b.jp("AD_WHOM")
 
     # A name after ABOUT: somebody the world knows, as their title; a tie
@@ -1239,6 +1271,9 @@ def _emit_ask(b: EZ80Builder, world: World, testify_label: str) -> None:
     b.ld_a_hl()
     b.or_a()
     b.jp_z("ASK_NOSUBJECT")
+    if world.interview:
+        b.call("IV_ABOUT")           # what a person of the case says of them
+        b.jp_nc("TURN")
     b.ld_de_label("TS_WHOMBUF")
     b.call("COPYSTR")
     b.jp(testify_label)
@@ -2077,7 +2112,9 @@ MESSAGES: dict[str, str] = {
         "Things: TAKE, DROP, EXAMINE (or X, READ) a thing. INVENTORY (or I) "
         "lists what you carry.\n"
         "People: KNOCK on a door, or on somebody by name. ASK a door, a "
-        "person or a name ABOUT a topic, a thing, a door or a name.\n"
+        "person or a name ABOUT a topic, a thing, a door or a name; the "
+        "people of a case also answer about the night, and remember being "
+        "asked. SHOW a thing you carry to somebody at their door.\n"
         "Names: whole, as Edward Y. Butler or Edward Butler, for anybody; "
         "one word, as Butler, for somebody you have met or read about. Named "
         "away from their door, they are said to live where they do.\n"
@@ -3064,6 +3101,10 @@ def _emit_ram(b: EZ80Builder, world: World, shared_console: bool = False) -> Non
     b.db(0)
     b.label("PWHERE")
     b.ds(max(1, len(world.people)))
+    # What each person of a case has been asked (`buildinterview`), last so
+    # that a world with no interview, which has none, is laid out as it was.
+    b.label("HEARD")
+    b.ds(world.heard_bytes)
 
     # After the overlay and not in it: the length of the archive's log, which
     # the card holds. Saving it would let a restore forget questions the
@@ -3146,7 +3187,7 @@ def overlay_at(builder: EZ80Builder, world: World) -> tuple[int, int]:
     emitted with the rest of save and restore rather than here.
     """
     start = builder.labels["HERE"]
-    end = builder.labels["PWHERE"] + max(1, len(world.people))
+    end = builder.labels["HEARD"] + world.heard_bytes
     return start, end - start
 
 

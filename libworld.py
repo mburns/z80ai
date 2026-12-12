@@ -103,6 +103,27 @@ NOTES_EMPTY = "Your notebook is empty. What the documents you pick up say is not
 SUSPECTS_UNKNOWN = "You do not know who the persons of interest are yet."
 NONE_HELD = "none held"
 
+#: What an `Answer` is asked. `NIGHT` is `ASK <person> ABOUT THE NIGHT`;
+#: `ABOUT + k` is `ASK <person> ABOUT <World.names[k]>`, for the first
+#: `ABOUT_NAMES` names; `SHOWN` is `SHOW <thing> TO <person>`. Each of the
+#: first eight is a bit of the person's `HEARD` byte, which is what makes a
+#: question asked twice one they remember.
+NIGHT, ABOUT = 0, 1
+ABOUT_NAMES = 7
+SHOWN = ABOUT + ABOUT_NAMES
+#: The word after `ABOUT` that asks where somebody was. `THE` before it is
+#: noise, so `ASK MORRIS ABOUT THE NIGHT` and `ASK MORRIS ABOUT NIGHT` are
+#: one question.
+NIGHT_WORD = "NIGHT"
+#: What a person says before the answer to a question asked twice.
+ASKED_ALREADY = "'You asked me that already.' "
+#: What a person of the case says to a question nobody wrote them an answer
+#: to, in a world with no card to answer it; and what anybody shown a
+#: document that does not name them says. Neither has a name in it, so the
+#: killer says them in the same words as everybody else.
+SHRUG = "'I could not tell you about that.'"
+NOT_MINE = "They look it over and hand it back. 'That is nothing to do with me.'"
+
 #: How well a typed name fits a title: the whole name, or one word of it.
 FULL, PART = 2, 1
 
@@ -307,6 +328,30 @@ class Note:
         return f"- {self.text}."
 
 
+@dataclass(frozen=True)
+class Answer:
+    """What one of `World.names` says, at their door, to one question.
+
+    `Line`'s shape for the people of a case: rows scanned in order, the
+    first whose gate is set is the one said, and saying it may set a flag.
+    Image, all of it. The one thing it adds to the overlay is `HEARD`, a
+    byte a name, so that a question asked twice is answered "You asked me
+    that already" - and that changes what is printed, never what happens.
+    """
+
+    #: Index into `World.names`: who answers. They answer at their door.
+    who: int
+    #: `NIGHT`, `ABOUT + k`, or `SHOWN`.
+    ask: int
+    text: str
+    #: For `SHOWN`, the thing shown; `NONE` otherwise.
+    thing: int = NONE
+    #: A flag that must be set for this to be the answer, or `NONE`.
+    gate: int = NONE
+    #: A flag saying it sets, or `NONE` - what the goal and the planner read.
+    sets: int = NONE
+
+
 class Who(NamedTuple):
     """A typed name resolved: the title, and their door (index into
     `World.doors`) or None."""
@@ -336,11 +381,17 @@ def match_name(title: str, typed: str) -> int:
     return 0
 
 
+#: `phrase_of`'s third part: the name after the first word that is not
+#: noise - `SHOW LOG TO MORRIS`, where that word is the thing shown.
+AFTER_THING = 2
+
+
 def phrase_of(line: str, part: int) -> str:
     """The name a command holds, normalised: everything after the verb up
-    to `ABOUT` (part 0), or after it (part 1). Leading noise words are
-    dropped - `GO TO MORRIS`, `ASK THE MORRIS` - and the rest kept, since a
-    middle initial can be `A`. `WHO_PHRASE` on the device."""
+    to `ABOUT` (part 0), or after it (part 1), or after the first word
+    that is not noise (`AFTER_THING`). Leading noise words are dropped -
+    `GO TO MORRIS`, `ASK THE MORRIS` - and the rest kept, since a middle
+    initial can be `A`. `WHO_PHRASE` on the device."""
     kept: list[str] = []
     current = 0
     # On 0x20 alone, as the device splits: a tab or a non-breaking space is
@@ -354,6 +405,9 @@ def phrase_of(line: str, part: int) -> str:
                 kept = []
             continue
         if word in NOISE_WORDS and not kept:
+            continue
+        if part == AFTER_THING and current == 0:
+            current = AFTER_THING        # the thing, which is not the name
             continue
         if current == part:
             kept.append(word)
@@ -595,6 +649,22 @@ class World:
     #: The flag that makes the circle known - the Judicial file, picked up -
     #: before which `SUSPECTS` lists nobody. None in a world with no case.
     known_by: int | None = None
+    #: What the people of a case say when asked about the night or a name,
+    #: or shown a document (see `Answer`), most specific first.
+    interview: list[Answer] = field(default_factory=list)
+
+    @property
+    def heard_bytes(self) -> int:
+        """`HEARD`: a byte a name, the questions each has been asked - only
+        in a world with an interview, so every other world's overlay is the
+        size it was."""
+        return len(self.names) if self.interview else 0
+
+    def interviewed(self) -> list[int]:
+        """The names with an answer, in order: the people `ASK` and `SHOW`
+        reach at their doors. A case's victim has none, so whoever answers
+        the victim's door answers as a household, from the card."""
+        return sorted({a.who for a in self.interview})
 
     def notes(self, flags: tuple[int, ...]) -> list[str]:
         """What `NOTES` prints with `flags` set, a list entry a screen line:
@@ -797,6 +867,7 @@ class World:
         self._check_doors(set(names) | {p.name.upper() for p in self.people})
         self._check_name_list()
         self._check_casebook()
+        self._check_interview()
         self._check_case()
         self._check_rules()
 
@@ -873,6 +944,45 @@ class World:
                 max(alibis, key=len))
             if len(longest) > NOTE_LEN:
                 raise ValueError(f"{longest!r} is longer than {NOTE_LEN}")
+
+    def _check_interview(self) -> None:
+        """Somebody with a door to be asked at, a question that exists,
+        flags in range, a line short enough to compose with "You asked me
+        that already" in front of it, and no answer an earlier ungated one
+        for the same question shadows - the mistake `_check_lines` refuses
+        in dialogue, for the same reason."""
+        seen: set[tuple[int, int, int, int]] = set()
+        for number, a in enumerate(self.interview):
+            where = f"answer {number}"
+            if not 0 <= a.who < len(self.names) or self.names[a.who].door is None:
+                raise ValueError(f"{where} is said by name {a.who}, who has no "
+                                 f"door to be asked at")
+            if not NIGHT <= a.ask <= SHOWN:
+                raise ValueError(f"{where} answers no question {a.ask}")
+            if ABOUT <= a.ask < SHOWN and a.ask - ABOUT >= len(self.names):
+                raise ValueError(f"{where} is about name {a.ask - ABOUT}, and "
+                                 f"the world names {len(self.names)}")
+            if (a.ask == SHOWN) != (0 <= a.thing < len(self.things)):
+                raise ValueError(f"{where}: a document shown, and only that, "
+                                 f"names a thing")
+            for name, flag in (("gate", a.gate), ("sets", a.sets)):
+                if flag != NONE and not 0 <= flag < self.flags:
+                    raise ValueError(f"{where} {name}s flag {flag}, and the "
+                                     f"world reserves {self.flags}")
+            # A question can be asked twice, and is answered with "You asked
+            # me that already" in front; a document shown never is.
+            room = NOTE_LEN - (len(ASKED_ALREADY) if a.ask < SHOWN else 0)
+            if not a.text or len(a.text) > room:
+                raise ValueError(f"{where} is empty or longer than {room}")
+            if {(a.who, a.ask, a.thing, NONE), (a.who, a.ask, a.thing, a.gate)} & seen:
+                raise ValueError(f"{where} comes after an answer to the same "
+                                 f"question behind the same gate or none, which "
+                                 f"always wins")
+            seen.add((a.who, a.ask, a.thing, a.gate))
+        if self.interview and any(w.upper() == NIGHT_WORD
+                                  for t in self.topics for w in t.words):
+            raise ValueError(f"a topic is called {NIGHT_WORD!r}, which the "
+                             f"people of the case answer first")
 
     def _check_people(self, thing_names: set[str]) -> None:
         """Rooms that exist, names that are one person's and nobody else's."""
@@ -1170,7 +1280,8 @@ class World:
                 + 3                            # CLOCK, 16 bits in a 24-bit cell
                 + 2 * max(1, len(self.topics))  # SEALED, ALTERED
                 + 1                            # ACCUSED
-                + max(1, len(self.people)))    # PWHERE
+                + max(1, len(self.people))     # PWHERE
+                + self.heard_bytes)            # HEARD
 
     @property
     def asked_bytes(self) -> int:
@@ -1427,7 +1538,8 @@ class World:
             # before it reads. No state the search keeps ever holds it.
             turn=-1,
             sealed=tuple(int(t.starts_sealed) for t in self.topics),
-            altered=(0,) * len(self.topics))
+            altered=(0,) * len(self.topics),
+            heard=(0,) * self.heard_bytes)
 
         # The start is a turn: the program describes the room and then runs
         # the rules before it reads the first line.
@@ -1489,7 +1601,8 @@ class World:
             pwhere=tuple(p.at for p in self.people),
             turn=-1,
             sealed=tuple(int(t.starts_sealed) for t in self.topics),
-            altered=(0,) * len(self.topics))
+            altered=(0,) * len(self.topics),
+            heard=(0,) * self.heard_bytes)
         return self._settle(state, self._heat_cap(), set(), self._clock())
 
     def step(self, state: _State, command: str) -> _State | None:
@@ -1512,6 +1625,16 @@ class World:
             # state it reaches is one `explore` reaches by walking.
             import libtravel  # libtravel imports this module
             return libtravel.go(self, state, command, moves)
+        if words[0].upper() in ("ASK", "SHOW") and self.interview:
+            # An interview: `SHOW` by name or door word, and every `ASK` a
+            # person of the case answers. `explore` follows a `SHOW` that
+            # sets a flag by its door word, and no `ASK`: an answer changes
+            # `HEARD` and nothing else.
+            import libinterview  # libinterview imports this module
+            reply = libinterview.reply(self, state, command)
+            if reply is None or reply.after is None:
+                return None
+            return self._settle(reply.after, self._heat_cap(), set(), self._clock())
         return self._accuse_by_name(state, command, moves)
 
     def _accuse_by_name(self, state: _State, command: str,
@@ -1683,6 +1806,14 @@ class World:
         if self.terminal is not None and state.here == self.terminal:
             turn("use", state._replace(at_terminal=True))
 
+        # A document shown to somebody at their door, where the answer sets
+        # a flag; every other `SHOW` is a turn that changes nothing, which
+        # `look` already is.
+        if self.interview and any(a.sets != NONE for a in self.interview):
+            import libinterview  # libinterview imports this module
+            for command, changed in libinterview.shows(self, state):
+                turn(command, changed)
+
         # The accusation, once. Anyone with a name can be accused from
         # anywhere; a door only from the room it is on.
         if self.culprit is not None and not state.accused:
@@ -1847,6 +1978,11 @@ class _State(NamedTuple):
     altered: tuple[int, ...] = ()
     #: Whether the one accusation has been made.
     accused: int = 0
+    #: `HEARD`: a byte a name, a bit a question asked of them. Empty in a
+    #: world with no interview. What it changes is a line of text, never
+    #: what can happen next, so `explore` does not enumerate the questions
+    #: that set it and its states all have it clear.
+    heard: tuple[int, ...] = ()
 
 
 def _set(values: tuple[int, ...], index: int, value: int) -> tuple[int, ...]:
