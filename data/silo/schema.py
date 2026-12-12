@@ -275,6 +275,70 @@ CREATE TABLE IF NOT EXISTS secret (
     record  TEXT NOT NULL,
     PRIMARY KEY (source, person, kind, subject)
 ) STRICT, WITHOUT ROWID;
+
+-- The plant (`upkeep.py`), version 3 only. `asset` is a named unit and
+-- `class` its SimSilo asset class; `part` is a counted spare and the shop
+-- that makes it. The ledgers are one row a year: a unit's condition in
+-- [0, 1] at the year's end, and a part's demand, made, used and the stock
+-- left, in parts. A failure for want of a part is a `requisition`, decided
+-- by the Quartermaster: refused when the stock was below one at the start
+-- of the year, filled late otherwise. `event` is the failure's report.
+CREATE TABLE IF NOT EXISTS asset (
+    source      TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    class       TEXT NOT NULL,
+    department  TEXT NOT NULL,
+    level       INTEGER NOT NULL,
+    repaired_by TEXT NOT NULL,
+    PRIMARY KEY (source, title)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS part (
+    source     TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    shop       TEXT NOT NULL,
+    department TEXT NOT NULL,
+    difficulty TEXT NOT NULL,
+    PRIMARY KEY (source, title)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS asset_ledger (
+    source    TEXT NOT NULL,
+    year      INTEGER NOT NULL,
+    asset     TEXT NOT NULL,
+    condition REAL NOT NULL CHECK (condition BETWEEN 0 AND 1),
+    PRIMARY KEY (source, asset, year),
+    FOREIGN KEY (source, asset) REFERENCES asset (source, title)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS part_ledger (
+    source TEXT NOT NULL,
+    year   INTEGER NOT NULL,
+    part   TEXT NOT NULL,
+    demand REAL NOT NULL,
+    made   REAL NOT NULL CHECK (made >= 0),
+    used   REAL NOT NULL CHECK (used <= demand + 0.001),
+    stock  REAL NOT NULL CHECK (stock >= 0),
+    PRIMARY KEY (source, part, year),
+    FOREIGN KEY (source, part) REFERENCES part (source, title)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS requisition (
+    source       TEXT NOT NULL,
+    year         INTEGER NOT NULL,
+    asset        TEXT NOT NULL,
+    part         TEXT NOT NULL,
+    qty          INTEGER NOT NULL CHECK (qty >= 1),
+    requested_by TEXT,
+    decided_by   TEXT,
+    outcome      TEXT NOT NULL CHECK (outcome IN ('refused', 'filled late')),
+    event        INTEGER NOT NULL,
+    PRIMARY KEY (source, event),
+    FOREIGN KEY (source, asset) REFERENCES asset (source, title),
+    FOREIGN KEY (source, part) REFERENCES part (source, title),
+    FOREIGN KEY (source, event) REFERENCES event (source, id)
+) STRICT, WITHOUT ROWID;
 """
 
 #: Full-text over the leads, for finding a person by name the way `oracle.py`

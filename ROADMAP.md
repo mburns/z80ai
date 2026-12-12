@@ -120,8 +120,9 @@ the secrets (`data/silo/motives.py`) into a case, for the Voice's seals.
       motive narrows and the alibi decides. [#127](../../issues/127)
 - [ ] **The silo's economy** - SimSilo's jobs, plant, parts, farms and
       stores under `--demography 3`, as causes for incidents and ledgers
-      for documents. Phase 2, jobs and home levels, is in review.
-      [#138](../../issues/138)
+      for documents. Phase 2, jobs and home levels, is in. Phase 3, the
+      plant - 86 named units, their parts and shops, and failures with a
+      cause and a requisition - is in review. [#138](../../issues/138)
 
 ## How it stays honest
 
