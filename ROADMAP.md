@@ -36,20 +36,19 @@ a save and the archive log make (`tools/mostest.py`'s `WRITTEN` probe,
 current so that one boot covers the lot; its `WRITTEN` line has no
 hardware answer beside it yet.
 
-**One pull request is open:** the two-byte clock. Everything else on this
-page that is ticked is on `main`.
+**One pull request is open:** shifts and presence by schedule. Everything
+else on this page that is ticked is on `main`.
 
-**The next thing** is a wider generator: version one turns on alibis alone,
-because every suspect has a motive. Motives that discriminate and a second
-lie shape are what make the puzzle a puzzle, and both are generator-only
-work measured against the same uniqueness proof.
+**The next thing** is motives that discriminate: every suspect still has
+one, so the puzzle turns on opportunity alone. It is generator-only work
+measured against the same uniqueness proof.
 
 ## Engine
 
 - [x] **A clock the world can read** - `C_TURN` and a deadline the solver
-      can be held to. Step one of [#101](../../issues/101); shifts and
-      presence by schedule are steps two and three, and are what would make
-      a household sometimes out when its door is knocked on.
+      can be held to; then the time of day off it, `C_SHIFT`, and presence
+      by schedule for the corpus's ten thousand, so a household is out when
+      its door is asked during its shift. [#101](../../issues/101)
 - [x] **The Voice acts** - `A_SEAL`, `A_UNSEAL`, `A_ALTER`, `A_TRUTH`, and
       rules that read what it has done; the mystery seals a record and
       rewrites another. [#102](../../issues/102)
@@ -109,8 +108,11 @@ work measured against the same uniqueness proof.
       bytes in the rule table, and every generated case has a deadline
       again: seed 7's is turn 396. Open as
       [#121](../../pull/121) at the time of writing.
-- [ ] **A wider generator** - more lie shapes than the duty list, motives
-      that discriminate, and presence so that somebody is out.
+- [~] **A wider generator** - a second lie shape, on presence: the killer
+      says they were home, and their shift's rota or the gate log says
+      otherwise; even seeds take it, half of them, every alibi checked
+      against the corpus's shifts. Motives that discriminate are still to
+      come.
 
 ## How it stays honest
 

@@ -2273,6 +2273,17 @@ killer is never drawn from, because an accusation at that door could not
 say which of them was meant. Twelve seeds draw a different killer for it,
 seed 7 is not one of them, and the spouse's share fell from 5% to 3%.
 
+**A second lie, on presence.** Even seeds draw it: the killer tells the
+deputy they were home asleep, and either their department's rota had them
+on shift at 0310 or the gate log has them on the stair. Every innocent's
+alibi is the one their own `shift_is` allows - the night shift on the duty
+list, everyone else home by a neighbour's note - and `_check_schedule`
+refuses a case where it is not. Over a hundred seeds, built: 50 duty-list
+cases, 35 broken by the gate log, 15 by the rota, none refused, and every
+odd seed's case word for word what it was. Where anybody is at a given
+hour is `libpresence`, and on the card an `ASK` at a door whose household
+is all out at work, eating or on an errand is answered by a note.
+
 **And it is on the card.** `buildcard.py --case 7` writes `CASE7.bin`, the
 oracle binary carrying the whole silo and the case over `SILO.*` — 412 KB,
 inside SRAM beside the accumulator — and plays its own walkthrough:
