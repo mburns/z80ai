@@ -3347,57 +3347,62 @@ plant in good order expects from its share of the hours:
 
 | class | expected a year | expected | seed 18 |
 |---|---:|---:|---:|
-| generators (three) | 0.152 | 33 | 22 (27-57) |
-| sewage digesters | 0.091 | 20 | 22 (15-25) |
-| chillers | 0.091 | 20 | 17 (16-38) |
-| treatment trains | 0.073 | 16 | 26 (16-25) |
-| sump pumps | 0.066 | 14 | 16 (10-20) |
-| fish tanks | 0.061 | 13 | 21 (10-21) |
-| Machine Shop | 0.061 | 13 | 17 (14-22) |
-| mine works | 0.049 | 11 | 17 (8-12) |
+| generators (three) | 0.152 | 33 | 22 (30-42) |
+| sewage digesters | 0.091 | 20 | 22 (15-21) |
+| chillers | 0.091 | 20 | 17 (16-28) |
+| treatment trains | 0.073 | 16 | 26 (16-23) |
+| sump pumps | 0.066 | 14 | 16 (7-18) |
+| fish tanks | 0.061 | 13 | 21 (8-21) |
+| Machine Shop | 0.061 | 13 | 17 (13-22) |
+| mine works | 0.049 | 11 | 17 (8-10) |
 | air handlers | 0.049 | 11 | 12 (5-14) |
 | lift pumps | 0.049 | 11 | 7 (9-12) |
 | recycler | 0.037 | 8 | 9 (4-12) |
 | chem plant | 0.037 | 8 | 5 (6-12) |
 | Electronics Lab | 0.024 | 5 | 8 (2-7) |
 | the other eleven | 0.159 | 35 | 43 |
-| all | 1.000 | 219 | 242 (204-292) |
+| all | 1.000 | 219 | 242 (204-263) |
 
 SimSilo has no discrete failures to set these against. Its plant only loses
 condition, and `docs/evidence.md` measures no failure by asset. The one
 figure it has is the storyteller's, one incident a year at full calm across
 its five kinds, of which a pump outage is one. A plant in good order fails
-here at that rate. The excess, 242 at seed 18 and 292 at seed 1, is units
+here at that rate. The excess, 242 at seed 18 and 263 at seed 1, is units
 mended by a knocked shop, or short of a part.
 
 ### Shortages, and the knocks behind them
 
 | | seed 18 | seed 1 | seed 2 | seed 3 | seed 4 |
 |---|---:|---:|---:|---:|---:|
-| knocks | 21 | 25 | 20 | 20 | 17 |
-| years any part was short | 8 | 45 | 8 | 32 | 0 |
-| failures | 242 | 292 | 225 | 229 | 204 |
-| of them for want of a part | 5 (2.1%) | 84 (29%) | 11 (4.9%) | 24 (10%) | 0 |
-| requisitions refused | 5 | 82 | 9 | 21 | 0 |
-| requisitions filled late | 0 | 2 | 2 | 3 | 0 |
+| knocks | 21 | 28 | 20 | 20 | 17 |
+| years any part was short | 8 | 24 | 8 | 25 | 0 |
+| failures | 242 | 263 | 225 | 210 | 204 |
+| of them for want of a part | 5 (2.1%) | 32 (12%) | 11 (4.9%) | 15 (7.1%) | 0 |
+| requisitions refused | 5 | 31 | 9 | 12 | 0 |
+| requisitions filled late | 0 | 1 | 2 | 3 | 0 |
 
 One knock never ran a store dry. A shop at half its condition still makes
 0.94 of a year's use and is mended back in five to ten years, so the
-90-day stock covers the gap. Every one of the nine runs of short years in
-these five seeds came after two or three knocks to the same shop within a
-few years. The store ran out one to three years after the last knock, and
-the first failure for want came one to five years after it. The Motor Shop
-is the usual one, and its motors, relays and cable the usual parts. At seed
-1 it was knocked in years 63, 67 and 69, and its parts were short from 70
-to 109: 78 failures for want and 82 of the 84 requisitions refused. At seed
-3 the Machine Shop was knocked twice in six years, and twelve parts ran
-short at once for four years.
+90-day stock covers the gap. The runs of short years in these five seeds
+came after two or three knocks to the same shop within a few years: the
+store ran out one to three years after the last knock. The longest any one
+part stayed short is 17 years (seed 1), then 9 (seed 3) and 8 (seeds 18
+and 2); at 300 people over seeds 1 to 4 it is 6, and a test holds it to 8.
 
-That forty-year run is a weakness of the rule, not a finding. A shop mends
-itself at (0.5 + 0.5 × its own condition), so one knocked to nothing climbs
-back slowly, and its parts with it. SimSilo floors the Machine Shop at its
-hands (`materials.hand_work`, 0.2), and this does not. The knock rate was
-not tuned for these runs, and is not tuned away from them either.
+An earlier version of this rule had a trap in it, and this measurement
+caught it. A shop mends itself, and the Machine Shop also makes the bolts
+that mend it. At condition 0 its tools are worth 0.5, so it makes only
+1.25 x 0.5 = 0.625 of a year's bolts, its effort stays under the half it
+needs to climb, and it sat at 0 for good: at seed 3 for forty years, and
+at 300 people with a knock rate of 0.04 it was 621 of 740 failures short.
+SimSilo's 0.2 floor on condition (`materials.hand_work`) does not cure
+that (tools of 0.6). The Machine Shop's tools are therefore floored at
+1.05 / `CAPACITY` = 0.84, which lets it make a full year of bolts with 5%
+to spare; with it the same silo has 21 of 297 failures short. The result
+changed at seeds 1 and 3 only (failures 292 to 263 and 229 to 210, for
+want of a part 84 to 32 and 24 to 15); seeds 18, 2 and 4 are identical,
+because their Machine Shop was never knocked to nothing. The knock rate
+was not tuned for these runs, and is not tuned away from them either.
 
 ### What happened, with the plant
 
@@ -3414,13 +3419,13 @@ appointments are drawn on the motives stream and do not move either.
 | Sending to clean | 91 (86-96) | 91 (86-96) |
 | Rockfall | 50 (31-41) | 49 (32-50) |
 | Fire | 41 (28-35) | 27 (33-45) |
-| Pump failure | 26 (27-39) | 23 (22-32) |
-| Generator trip | - | 25 (29-61) |
-| Chiller failure | - | 17 (16-38) |
+| Pump failure | 26 (27-39) | 23 (17-28) |
+| Generator trip | - | 25 (31-45) |
+| Chiller failure | - | 17 (16-28) |
 | Air handler failure | - | 12 (5-14) |
-| Treatment failure | - | 48 (31-47) |
-| Breakdown | - | 117 (93-105) |
-| Shop accident | - | 21 (17-25) |
+| Treatment failure | - | 48 (31-43) |
+| Breakdown | - | 117 (76-116) |
+| Shop accident | - | 21 (17-28) |
 | Transfer | 6 (2-7) | 6 (2-7) |
 
 Injuries, rockfalls and fires move only because the incident stream no

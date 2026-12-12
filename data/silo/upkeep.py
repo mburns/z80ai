@@ -78,6 +78,14 @@ SIMSILO_PEOPLE = 10_000
 STOCK = simsilo.SILO.parts_stock_days / 365
 #: The most a shop in good order makes in a year, as a share of the year's use.
 CAPACITY = 1.25
+#: The least the Machine Shop's tools can be worth. It makes the bolts that
+#: mend it, and a shop at condition 0 has tools of 0.5 and so makes only
+#: CAPACITY x 0.5 = 0.625 of a year's bolts; its effort then stays under the
+#: half it needs to climb, and it sits at 0 for good. A floor of 1.05 / CAPACITY
+#: (0.84) lets it make a full year's bolts, with 5% to spare. SimSilo's own
+#: 0.2 floor on condition (`materials.hand_work`) is not enough: it gives
+#: tools of 0.6.
+MACHINE_SHOP_FLOOR = 1.05 / CAPACITY
 #: Failures a year across the plant in good order.
 BASE = simsilo.SILO.incidents_per_year
 #: How much more often a unit at condition 0 fails than one at 1, less one.
@@ -170,6 +178,7 @@ class Upkeep:
         demand = self._demand(running)
         staffed = {d: self._staffed(d) for d in self.hours}
         tools = {s: 0.5 + 0.5 * self.condition[_SHOP_UNIT[s]] for s in SHOPS}
+        tools["machine_shop"] = max(tools["machine_shop"], MACHINE_SHOP_FLOOR)
         opening = dict(self.stock)
         supply: dict[str, float] = {}
         for p in PARTS:
@@ -177,7 +186,7 @@ class Upkeep:
             ceiling = CAPACITY * need * tools[p.shop] * staffed[ASSET_DEPARTMENT[p.shop]]
             made = max(0.0, min(need * (1 + STOCK) - held, ceiling))
             used = min(need, held + made)
-            supply[p.name] = used / need
+            supply[p.name] = used / need if need else 1.0
             self.stock[p.name] = held + made - used
             self.part_rows.append((year, p.name, need, made, used, self.stock[p.name]))
         for i in running:
@@ -206,7 +215,7 @@ class Upkeep:
 
     def _staffed(self, dept: str) -> float:
         need = self.hours[dept] * self.h.target / SIMSILO_PEOPLE
-        return min(1.0, len(self.h.staff[dept]) * WORK_YEAR / need)
+        return min(1.0, len(self.h.staff[dept]) * WORK_YEAR / need) if need else 1.0
 
     def quartermaster(self) -> Person | None:
         held = self.h.holders.get(QUARTERMASTER, [])

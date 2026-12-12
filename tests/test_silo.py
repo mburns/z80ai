@@ -2115,12 +2115,56 @@ def test_v3_a_refusal_comes_from_that_years_quartermaster_and_an_empty_store(kno
                    for p in people if p.job == upkeep.QUARTERMASTER)
     opening = {(year + 1, part): stock for year, part, *_, stock in plant.part_rows}
     opening.update({(1, part): need for part, need in plant.demand.items()})
+    # One Quartermaster at a time: a term starts where the last one ended.
+    starts = [0, *(end for end, _ in ended)]
+    terms = [(start, end, i) for start, (end, i) in zip(starts, ended, strict=False)]
     refused = [r for r in plant.requisitions if r.outcome == upkeep.REFUSED]
     late = [r for r in plant.requisitions if r.outcome == upkeep.FILLED_LATE]
     assert len(refused) >= 10
     assert late
     for r in refused:
-        assert r.decided_by == next(i for end, i in ended if end > r.year)
+        assert [i for start, end, i in terms if start <= r.year < end] == [r.decided_by]
         assert opening[r.year, r.part] < 1
         assert (r.decided_by, "refused") in world.events[r.event].roles
     assert all(opening[r.year, r.part] >= 1 for r in late)
+
+
+def test_v3_a_machine_shop_knocked_to_nothing_mends_itself_again(history):
+    """The Machine Shop makes the bolts that mend it. Without a floor on its
+    tools it sat at condition 0 for good, its bolts short for want of its
+    own capacity; with one it is back to 0.9 within 30 years."""
+    import economy
+    import upkeep
+
+    shop = next(i for i, u in enumerate(economy.UNITS) if u.asset.name == "machine_shop")
+    year = upkeep.Upkeep.year
+
+    def knocked_in_year_50(self, y):
+        if y == 50:
+            self.condition[shop] = 0.0
+        year(self, y)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(upkeep, "SHOP_KNOCK", 0.0)
+        patch.setattr(upkeep.Upkeep, "year", knocked_in_year_50)
+        plant = history.History(1, 300)
+        plant.run()
+    condition = {y: c for y, i, c in plant.upkeep.asset_rows if i == shop}
+    assert condition[50] < 0.1
+    assert max(condition[y] for y in range(51, 81)) >= 0.9
+
+
+def test_v3_no_store_stays_short_for_long_at_the_default_knock_rate(history):
+    """Measured over seeds 1 to 4 at 300 people and the default knock rate:
+    the longest run of short years for one part is 6. A bound of 8 holds
+    that with two years to spare, and fails if a shop can no longer mend."""
+    import upkeep
+
+    longest = 0
+    for seed in (1, 2, 3, 4):
+        plant, _ = _plant(history, seed, 300, upkeep.SHOP_KNOCK)
+        run: dict[str, int] = {}
+        for _, part, need, _, used, _ in plant.part_rows:
+            run[part] = run.get(part, 0) + 1 if used < need - 1e-9 else 0
+            longest = max(longest, run[part])
+    assert longest <= 8
