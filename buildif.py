@@ -367,6 +367,7 @@ def emit_world_routines(b: EZ80Builder, world: World,
     _emit_ask(b, world, testify_label)
     _emit_attention(b, world)
     _emit_rules(b, world)
+    _emit_time_of_day(b)
     _emit_save_restore(b, world)
     _emit_doors(b, world)
     _emit_accuse(b, world)
@@ -1628,12 +1629,28 @@ def _emit_rule_test(b: EZ80Builder, world: World) -> None:
 
     b.label("RT_ALTERED")
     b.cp_n(libworld.C_ALTERED)
-    b.jr_nz("RT_WITH")
+    b.jr_nz("RT_SHIFT")
     b.ld_a_mem_label("RU_ARG")
     b.call("ALTEREDPTR")
     b.ld_a_hl()
     b.or_a()
     b.jp_nz("RT_YES")
+    b.jp("RT_NO")
+
+    # The time of day, which is the clock read round the day rather than
+    # compared against it: the hour indexes a table of who is on duty.
+    b.label("RT_SHIFT")
+    b.cp_n(libworld.C_SHIFT)
+    b.jr_nz("RT_WITH")
+    b.call("TIMEOFDAY")
+    b.ld_hl_label("HOURSHIFT")
+    b.ld_de_nn(0)
+    b.ld_e_a()
+    b.add_hl_de()
+    b.ld_a_hl()
+    b.ld_hl_label("RU_ARG")
+    b.cp_hl()
+    b.jp_z("RT_YES")
     b.jp("RT_NO")
 
     b.label("RT_WITH")
@@ -1652,6 +1669,50 @@ def _emit_rule_test(b: EZ80Builder, world: World) -> None:
     b.label("RT_YES")
     b.scf()
     b.ret()
+
+
+def _emit_time_of_day(b: EZ80Builder) -> None:
+    """`TIMEOFDAY`: the clock as an hour and a day, which is all a shift and
+    a schedule read. A in and `TD_HOUR` both hold the hour; `TD_DAY` the
+    day's low byte, which is all the errand hash reads.
+
+    Days are counted off by subtracting one at a time: at the clock's
+    ceiling that is 683 passes, a few thousand instructions, which is a
+    rounding error beside the card a knock reads. `libworld.hour_of` and
+    `day_of` are what it is held to.
+    """
+    tph = libworld.TURNS_PER_HOUR
+    if tph & (tph - 1):
+        raise ValueError(f"TURNS_PER_HOUR is {tph}; the device divides by it "
+                         f"with shifts, so it has to be a power of two")
+    b.label("TIMEOFDAY")
+    b.ld_hl_mem_label("CLOCK")
+    b.ld_de_nn(libworld.START_HOUR * tph)
+    b.add_hl_de()
+    b.xor_a()
+    b.ld_mem_label_a("TD_DAY")
+    b.label("TD_LP")
+    b.ld_de_nn(libworld.DAY)
+    b.or_a()
+    b.sbc_hl_de()
+    b.jr_c("TD_DONE")
+    b.ld_a_mem_label("TD_DAY")
+    b.inc_a()
+    b.ld_mem_label_a("TD_DAY")
+    b.jr("TD_LP")
+    b.label("TD_DONE")
+    b.add_hl_de()                    # the turn within the day, below DAY
+    b.ld_a_l()
+    for _ in range(tph.bit_length() - 1):
+        b.rrca()
+    b.and_n(0xFF >> (tph.bit_length() - 1))
+    b.ld_mem_label_a("TD_HOUR")
+    b.ret()
+
+    # Which shift is on duty, by hour - `C_SHIFT`'s table.
+    b.label("HOURSHIFT")
+    for hour in range(24):
+        b.db(libworld.on_duty(hour))
 
 
 def _emit_rule_do(b: EZ80Builder, world: World) -> None:
@@ -2649,6 +2710,15 @@ def _emit_ram(b: EZ80Builder, world: World, shared_console: bool = False) -> Non
     # other condition reads, and the top byte is never written.
     b.label("RU_ARG")
     b.d24(0)
+    # Who, which day and which hour, in a row: the five bytes the errand
+    # hash reads. `PR_WHO` is the card's business and only a merged binary
+    # writes it; the time of day is anybody's.
+    b.label("PR_WHO")
+    b.d24(0)
+    b.label("TD_DAY")
+    b.db(0)
+    b.label("TD_HOUR")
+    b.db(0)
 
     b.label("W1")
     b.ds(MAX_WORD_LEN + 1)
@@ -2725,18 +2795,35 @@ def main() -> None:
     print(f"  image ends at {top:06X}h, "
           f"{AGON_SRAM_TOP - STACK_MARGIN - top:,} bytes of SRAM unused")
 
-    # The check nobody runs by hand, and the one that makes "fair play" a
-    # property of the build rather than a promise in the prose.
+    for line in fair_play(world):
+        print(line)
+
+
+def fair_play(world: World) -> list[str]:
+    """The check nobody runs by hand, and the one that makes "fair play" a
+    property of the build rather than a promise in the prose.
+
+    Raises `SystemExit` when the search was exact and the goal is not in
+    it. A world that reads `C_SHIFT` is searched to a horizon, and what that
+    search did not reach is reported as not reached within it - a rule on a
+    shift that has not come round is late, not dead, and the build goes on.
+    """
     search = world.explore()
     walkthrough = search.solve()
-    print(f"  {len(search.states):,} reachable states")
+    lines = [f"  {len(search.states):,} reachable states"
+             + ("" if search.cut_at is None
+                else f" within {search.cut_at} turns")]
     if walkthrough is None:
-        raise SystemExit("  the goal is not reachable, so this cannot be won")
-    if world.goal:
-        print(f"  solved in {len(walkthrough)}: {', '.join(walkthrough)}")
+        if search.cut_at is None:
+            raise SystemExit("  the goal is not reachable, so this cannot be won")
+        lines.append(f"  the goal: {search.unreached}, which is not proof "
+                     f"that it cannot be won - libplan steps past the horizon")
+    elif world.goal:
+        lines.append(f"  solved in {len(walkthrough)}: {', '.join(walkthrough)}")
     for kind, missing in search.unseen().items():
         if missing:
-            print(f"  unreachable {kind}: {', '.join(missing)}")
+            lines.append(f"  {search.unreached} {kind}: {', '.join(missing)}")
+    return lines
 
 
 if __name__ == "__main__":

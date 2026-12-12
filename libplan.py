@@ -140,6 +140,13 @@ def _achieve(p: Plan, op: int, arg: int) -> None:
     elif op == libworld.C_TURN:
         while p.state.turn < arg:
             _look(p)
+    elif op == libworld.C_SHIFT:
+        # Every shift comes round within a day of waiting, and the model's
+        # clock keeps the remainder past any deadline, so this ends.
+        for _ in range(libworld.DAY):
+            if w._holds_in(p.state, op, arg):
+                break
+            _look(p)
     elif op == libworld.C_LOGGED:
         _log(p, arg)
     elif op in (libworld.C_SEALED, libworld.C_ALTERED):

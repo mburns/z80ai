@@ -23,6 +23,7 @@ import cases
 import schema
 
 import buildif
+import libpresence
 from libhost import AgonHost
 
 SOURCE = schema.SOURCE
@@ -277,6 +278,48 @@ def test_the_suspects_answer_at_their_own_doors(world, case):
             assert s.name in subjects
 
 
+@pytest.fixture(scope="module")
+def shared_flat_db(tmp_path_factory):
+    """The same corpus, with the two colleagues under one roof - the shape
+    of seed 15, where two Gordons share `78 600 A`."""
+    conn = _database(tmp_path_factory.mktemp("shared"))
+    flat = schema.address(FLOOR, 60, "A")
+    conn.execute("UPDATE residence SET bearing = 60 WHERE person = ?",
+                 (COLLEAGUES[1],))
+    conn.execute("UPDATE fact SET value = ? WHERE subject = ? "
+                 "AND property = 'address'", (flat, COLLEAGUES[1]))
+    conn.commit()
+    yield conn
+    conn.close()
+
+
+def test_two_suspects_behind_one_door_are_never_the_killer(shared_flat_db):
+    """A door names one household and an accusation at it one person, so a
+    flat two suspects share cannot be the accusation of either. Before this,
+    the second suspect overwrote the first on the door and a killer could
+    be left with no door at all - `World.check` refused the world."""
+    for seed in range(12):
+        case = cases.generate(shared_flat_db, seed)
+        assert {s.name for s in case.circle} >= set(COLLEAGUES)
+        assert case.killer not in COLLEAGUES, seed
+        world = cases.build_world(shared_flat_db, case)
+        door = next(d for d in world.doors if d.subject == case.killer)
+        assert cases._door_flat(world, door) == next(
+            s.flat for s in case.circle if s.name == case.killer)
+
+
+def test_seed_15_builds_and_its_killer_has_a_door_of_their_own():
+    """The shipped corpus's seed 15: Kenneth C. Gordon and Kevin P. Gordon
+    share `78 600 A`, and the case used to make Kenneth the killer and then
+    fail `World.check` because Kevin had taken the door. Needs
+    `data/silo.db`, which is not in git."""
+    if not cases.DB_PATH.exists():
+        pytest.skip(f"no database at {cases.DB_PATH}")
+    world = cases.world_for_seed(15)
+    assert world.culprit == "Dorothy Z. Gordon"
+    assert [d.subject for d in world.doors].count(world.culprit) == 1
+
+
 def test_the_walkthrough_ends_in_the_right_accusation_and_wins_on_the_device(world, case):
     assert case.walkthrough[-1].startswith("accuse ")
     assert case.deadline == cases.deadline_for(len(case.walkthrough))
@@ -322,6 +365,139 @@ def test_the_clues_are_collected_down_the_stair_not_in_file_order(world, case):
               if r.when and r.when[0][0] == 1]]
     depths = [depth[room] for room in found]
     assert depths == sorted(depths)
+
+
+# --- the second shape: home, and the shift that says otherwise ------------------------
+
+EVEN_SEEDS = range(0, 40, 2)
+
+
+def presence_cases(db, seeds=EVEN_SEEDS):
+    return [cases.generate(db, seed) for seed in seeds]
+
+
+def test_an_even_seed_is_the_presence_lie_and_still_leaves_one_suspect(db):
+    for case in presence_cases(db):
+        assert case.shape == cases.AT_HOME
+        assert case.survivors() == {case.killer}, case.seed
+        statement = next(c for c in case.clues if c.kind == cases.STATEMENT)
+        assert statement.alibis == case.killer and "home asleep" in statement.text
+
+
+def test_every_innocent_alibi_is_where_their_shift_put_them(db):
+    """The colleagues work Third Shift with the victim, so they were on
+    post at 0310; everybody else was home - by a note, never the duty list."""
+    for case in presence_cases(db):
+        claims = {c.alibis: c.claim for c in case.clues
+                  if c.alibis and c.alibis != case.killer}
+        for name in COLLEAGUES:
+            if name != case.killer:
+                assert claims[name] == cases.Claim(cases.POST, cases.NIGHT_HOURS)
+        for name in (SPOUSE, *NEIGHBOURS, COMMITTEE):
+            if name != case.killer:
+                assert claims[name] == cases.Claim(cases.HOME, (3,)), case.seed
+
+
+def test_the_lie_is_broken_by_the_rota_on_shift_and_the_gate_log_off_it(db):
+    breakers = {}
+    for case in presence_cases(db):
+        breakers[case.killer] = case.breaker
+        broken = next(c for c in case.clues if c.accuses == case.killer)
+        if case.killer in COLLEAGUES:
+            assert case.breaker == cases.ROTA
+            assert broken.place == "Mechanical"
+            assert "Third Shift" in broken.text and "2200 to 0600" in broken.text
+        else:
+            assert case.breaker == cases.LOG and "0310" in broken.text
+    assert set(breakers.values()) == {cases.ROTA, cases.LOG}
+
+
+def test_a_rota_case_is_won_on_the_device_by_what_the_rota_said(db):
+    case = next(c for c in presence_cases(db) if c.breaker == cases.ROTA)
+    world = cases.build_world(db, case)
+    game = buildif.build(world).build()
+    out = AgonHost(stdin=[*case.walkthrough, "quit"], files={}).run(
+        game, max_cycles=400_000_000)
+    assert ("The rota. I said I was home, and the rota had me on shift."
+            in " ".join(out.split()))
+
+
+def test_an_alibi_the_shift_contradicts_is_refused(db):
+    """The schedule half of the proof: a note putting a Third Shift
+    colleague at home at 0310 is a second lie, and the case is not fair."""
+    case = next(c for c in presence_cases(db) if c.killer not in COLLEAGUES)
+    note = next(c for c in case.clues if c.kind == cases.NOTE)
+    note.alibis = COLLEAGUES[0]
+    with pytest.raises(cases.Unfair, match="not where their shift"):
+        cases._check_schedule(case)
+
+
+def test_a_claim_is_held_to_every_hour_it_covers_not_just_the_hour_of_death(db):
+    """'Home all night' for somebody on Second Shift is true at 0300 and a
+    lie at 2200, when they are eating at the changeover. A claim says which
+    hours it covers, and the check reads every one."""
+    case = next(c for c in presence_cases(db) if c.killer != NEIGHBOURS[0])
+    note = next(c for c in case.clues if c.alibis == NEIGHBOURS[0])
+    assert not cases.contradicted(case, note)
+    note.claim = cases.Claim(cases.HOME, cases.NIGHT_HOURS)
+    assert cases.contradicted(case, note) == [22]
+    with pytest.raises(cases.Unfair, match="at 2200"):
+        cases._check_schedule(case)
+
+
+def test_an_alibi_with_no_claim_is_not_read_as_home(db):
+    case = presence_cases(db, [0])[0]
+    note = next(c for c in case.clues if c.kind == cases.NOTE)
+    note.claim = None
+    with pytest.raises(cases.Unfair, match="claims nothing"):
+        cases._check_schedule(case)
+
+
+def test_a_circle_the_presence_shape_cannot_alibi_falls_back_to_the_duty_list(
+        tmp_path):
+    """An innocent off shift at 0310 with no home to have been in has no
+    alibi the schedule allows, so an even seed takes the duty list."""
+    conn = _database(tmp_path)
+    conn.execute("DELETE FROM residence WHERE person = ?", (COMMITTEE,))
+    conn.execute("DELETE FROM fact WHERE subject = ? AND property = 'address'",
+                 (COMMITTEE,))
+    conn.commit()
+    fell_back = presence_cases(conn)
+    conn.close()
+    for case in fell_back:
+        assert COMMITTEE in {s.name for s in case.circle}
+        assert case.shape == cases.ON_DUTY and case.breaker == cases.LOG
+        assert case.survivors() == {case.killer}
+
+
+@pytest.mark.slow
+def test_on_the_shipped_corpus_the_presence_lie_leaves_one_suspect_every_time():
+    """A hundred even seeds of `data/silo.db`, generated: the clues leave
+    the killer alone in each, with every alibi true to the corpus's shifts.
+    Needs the database, which is not in git."""
+    if not cases.DB_PATH.exists():
+        pytest.skip(f"no database at {cases.DB_PATH}")
+    conn = sqlite3.connect(f"file:{cases.DB_PATH}?mode=ro", uri=True)
+    try:
+        made = presence_cases(conn, range(0, 200, 2))
+    finally:
+        conn.close()
+    assert all(c.shape == cases.AT_HOME for c in made)
+    assert all(c.survivors() == {c.killer} for c in made)
+    assert {c.breaker for c in made} == {cases.ROTA, cases.LOG}
+    for case in made:
+        who = {s.name: s for s in case.circle}
+        for clue in case.clues:
+            if clue.alibis is None or clue.alibis == case.killer:
+                continue
+            assert clue.claim is not None, (case.seed, clue.alibis)
+            for hour in clue.claim.hours:
+                found = libpresence.scheduled(who[clue.alibis].shift_number, hour)
+                if clue.claim.where == cases.POST:
+                    assert found == libpresence.WORK, (case.seed, clue.alibis, hour)
+                else:
+                    assert found is None, (case.seed, clue.alibis, hour)
+                    assert not libpresence.away_mask(hour) & libpresence.ERRANDS
 
 
 def test_the_case_sheet_reads(case):
