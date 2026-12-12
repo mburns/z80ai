@@ -36,7 +36,9 @@ Parameters after SimSilo's `data/silo.toml` and `people.rs` (MIT, Copyright (c)
 infant term, the longevity trait, the occupational injury rates and their
 fatal shares, the weekly pairing chance, the kinship limit, the Lottery's
 ticket rule and caps, miscarriage and stillbirth, apprenticeship at 14,
-the weekly transfer chance and retirement at 65.
+the weekly transfer chance and retirement at 65. The department sizes come
+from SimSilo's measured workers, and the job titles, their weights and the
+home levels from its `roles.toml` and `levels.toml`, by way of `economy.py`.
 """
 
 from __future__ import annotations
@@ -45,11 +47,16 @@ import math
 import sqlite3
 from collections import deque
 from dataclasses import dataclass
+from itertools import accumulate
 from random import Random
 
+import economy
 import generate as g
 import schema
-from generate import DEPARTMENTS, NOW, SHIFTS, Cohort, Event, Person, World
+from generate import NOW, SHIFTS, Cohort, Event, Person, World
+
+#: Version 3's departments: SimSilo's titles and level plan; see `economy`.
+DEPARTMENTS = g.departments(3)
 
 Home = tuple[int, int, str]
 
@@ -75,13 +82,17 @@ LONGEVITY_SD = 0.15
 
 #: Injuries per worker-year, and the share of them that kill. The fatal part,
 #: rate times share, is the trade loading on the hazard of death: Mining
-#: 0.15 x 2% = +0.003 a year, the three machinery trades 0.05 x 1% = +0.0005.
+#: 0.15 x 2% = +0.003 a year, the three machinery trades 0.05 x 1% = +0.0005,
+#: carrying in Supply and Recycling 0.04 x 0.2% = +0.00008, burns in the
+#: Cafeteria 0.02 x 0.2% = +0.00004, and the fields 0.03 x 0.1% = +0.00003.
+#: All SimSilo's, from its machinery, mine, carrying, burns and fields types.
 INJURY_RATE: dict[str, float] = {
     "Mining": 0.15, "Mechanical": 0.05, "Electrical": 0.05, "Chemical": 0.05,
-    "Cafeteria": 0.02, "Supply": 0.04, "Farms": 0.03,
+    "Cafeteria": 0.02, "Supply": 0.04, "Farms": 0.03, "Recycling": 0.04,
 }
 FATAL_SHARE: dict[str, float] = {
     "Mining": 0.02, "Mechanical": 0.01, "Electrical": 0.01, "Chemical": 0.01,
+    "Supply": 0.002, "Recycling": 0.002, "Cafeteria": 0.002, "Farms": 0.001,
 }
 #: Yearly chance an adult is sent to clean. Not SimSilo's: about one
 #: cleaning every two or three years at 10,000 living.
@@ -146,25 +157,41 @@ COMING_OF_AGE = 18
 #: A widow or widower with no child at home moves out with this chance.
 WIDOW_MOVES = 0.5
 
-#: Share of the working staff by department. SimSilo's labour split, mapped
-#: onto the fourteen departments the card and the classifier already know:
+#: Share of the working staff by department, planned: these are the
+#: weights, and every department is hired to within 0.02 points of them at
+#: 10,000 (README.md, "Jobs and levels, after SimSilo"). The figures they
+#: come from are SimSilo's measured workers (`simsilo.MEASURED_WORKERS`,
+#: 3,786 of them, as percentages), except supply's 6.6, which is the 250
+#: its `roles.toml` plans, since SimSilo measures supply inside processing.
+#: Mapped onto the fourteen departments the card and the classifier
+#: already know (`economy.MEASURED_GROUPS`):
 #:
-#:   Farms 22 and Nursery 11, as SimSilo has them.
-#:   Mechanical 12 + Electrical 8 = SimSilo's mechanical and electrical 20.
+#:   Farms 24: farms 24.5 + animals 2.1, less what Mining takes.
+#:   Mechanical 12 + Electrical 8 + Water Treatment 3.5: maintenance 19.9,
+#:   with the pump and plumbing shops counted as Water Treatment.
+#:   Supply 12: porters 6.5 + supply 6.6, less the recycler.
+#:   Nursery 10: education 10.6.
+#:   Cafeteria 7: kitchens 8.1 and food processing, less processing's
+#:   chemistry, which is Chemical's.
+#:   Recycling 6: sanitation 6.4 and the recycler.
+#:   IT 5 + Judicial 3: admin 11.9.
 #:   Medical 3.5 and Sheriff 1, as SimSilo has them.
-#:   Judicial 3 + IT 5 = SimSilo's judicial and IT 8.
 #:   Mining 3, not SimSilo's 0.8: 0.8% of 600 people is four miners and no
 #:   crew, and the mine is where `Shaft Foreman`, the Mine Depth Review
 #:   Board and the rockfalls live. Version 2 had 12, which made the
 #:   deadliest trade the third largest.
-#:   Supply 12, which takes SimSilo's porters, and the rest - Cafeteria 7,
-#:   Water Treatment 5, Recycling 4.5, Chemical 3 - fill to 100.
+#:   Chemical 2: processing's chemistry - the still, soap, rendering, tannery.
 DEPARTMENT_WEIGHTS: dict[str, float] = {
-    "Farms": 22, "Mechanical": 12, "Supply": 12, "Nursery": 11, "Electrical": 8,
-    "Cafeteria": 7, "IT": 5, "Water Treatment": 5, "Recycling": 4.5,
-    "Medical": 3.5, "Mining": 3, "Judicial": 3, "Chemical": 3,
+    "Farms": 24, "Mechanical": 12, "Supply": 12, "Nursery": 10, "Electrical": 8,
+    "Cafeteria": 7, "Recycling": 6, "IT": 5, "Water Treatment": 3.5,
+    "Medical": 3.5, "Mining": 3, "Judicial": 3, "Chemical": 2,
     "Sheriff's Office": 1,
 }
+#: Department -> (its ordinary titles, their cumulative weights), for the
+#: draw at hiring; see `economy.TITLE_WEIGHTS_V3`.
+TITLE_DRAW: dict[str, tuple[list[str], list[float]]] = {
+    dept: (jobs, list(accumulate(economy.TITLE_WEIGHTS_V3.get(j, 1.0) for j in jobs)))
+    for dept in DEPARTMENTS for jobs in [g._ordinary_jobs(dept, 3)]}
 TITLE_DEPARTMENT: dict[str, str] = {
     title: dept for dept, (_, jobs) in DEPARTMENTS.items() for title in jobs
     if title in g.TITLE_CAPS}
@@ -186,6 +213,7 @@ CAUSES: dict[str, tuple[str, ...]] = {
     "Cafeteria": ("a burn", "a knife"),
     "Supply": ("a fall on the stairs", "a dropped load"),
     "Farms": ("a tool", "a fall from the racks"),
+    "Recycling": ("a dropped load", "a fall on the stairs", "a sharp edge"),
     "Rockfall": ("a ceiling gave way", "a blasting error"),
     "Fire": ("old wiring", "a stove", "solvent"),
     "Pump failure": ("a seal", "a bearing", "silt"),
@@ -583,7 +611,8 @@ class History:
         return rng.choices(list(pool), weights=list(pool.values()))[0]
 
     def _hire(self, rng: Random, p: Person, year: int, dept: str) -> None:
-        p.department, p.job = dept, rng.choice(g._ordinary_jobs(dept))
+        jobs, weights = TITLE_DRAW[dept]
+        p.department, p.job = dept, rng.choices(jobs, cum_weights=weights)[0]
         p.shift = rng.choice(SHIFTS)
         self.staff[dept].add(p.index)
         self._join_crew(p, year)

@@ -114,6 +114,10 @@ measured against the same uniqueness proof.
       otherwise; even seeds take it, half of them, every alibi checked
       against the corpus's shifts. Motives that discriminate are still to
       come.
+- [ ] **The silo's economy** - SimSilo's jobs, plant, parts, farms and
+      stores under `--demography 3`, as causes for incidents and ledgers
+      for documents. Phase 2, jobs and home levels, is in review.
+      [#138](../../issues/138)
 
 ## How it stays honest
 

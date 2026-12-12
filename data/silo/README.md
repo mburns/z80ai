@@ -2541,7 +2541,7 @@ Parameters after SimSilo's `data/silo.toml` and `people.rs` (MIT, Copyright
 `--people` means something different here. It is the living population the
 Birth Lottery aims at, which is the silo's own rule, and not the size of the
 archive. At 10,000 the archive holds everybody who lived in 220 years, which
-is 38,009 people.
+is 38,139 people.
 
 - **The founding.** 10,000 people in year 0, aged by the survival curve, so
   the founders are a stable population and not a cohort of 22-year-olds.
@@ -2551,10 +2551,12 @@ is 38,009 people.
 - **Death.** A hazard of `(0.0002 + 3e-5 e^(0.095 age)) × (1.5 − longevity)`.
   Longevity is a trait with mean 0.5 that children inherit from both
   parents. Under a year the hazard is `0.01 × (1.5 − longevity)`, and nobody
-  is older than 100, at death or at the present. Fatal
-  injuries load it for working Miners (+0.003 a year) and the three
-  machinery trades (+0.0005). A small cleaning hazard falls on adults. Every
-  death has a cause: natural, in infancy, killed at work, or cleaning.
+  is older than 100, at death or at the present. Fatal injuries load it
+  for working Miners (+0.003 a year), the three machinery trades
+  (+0.0005), carrying in Supply and Recycling (+0.00008), burns in the
+  Cafeteria (+0.00004) and the fields (+0.00003). A small cleaning hazard
+  falls on adults. Every death has a cause: natural, in infancy, killed at
+  work, or cleaning.
 - **Pairing.** Singles of 18 to 45, the widowed included, meet at a 3% chance
   a week. Each chooses among a sample of 24, weighted toward the same crew,
   class, committee and band of twelve levels and toward a close age, and
@@ -2583,24 +2585,15 @@ is 38,009 people.
   with no adult goes to an adult sibling or grandparent. A flat emptied in
   one year is let from the next, so tenancies never touch.
 - **Incidents.** Injuries at a yearly rate per worker: Mining 0.15, the
-  machinery trades 0.05, Supply 0.04, Farms 0.03 and Cafeteria 0.02. A
-  crewmate is named as a witness. A fatal accident names the dead and up to
-  three of their crew. A cleaning names the Sheriff and the Judge. A
-  storyteller adds about one notable incident a year: a rockfall or a pump
-  failure takes a whole crew, a fire takes a corridor, a theft takes a
-  victim and someone from their crew or flat, and a dispute takes two
-  members of a committee. Nobody under 16 is named in any role but a fire's
-  resident. A theft once accused a baby who shared the victim's flat, and
-  `History._event` now refuses that outright.
-
-The department weights are SimSilo's labour split, mapped onto the fourteen
-departments the card and the classifier already know: Farms 22, Mechanical
-12, Supply 12, Nursery 11, Electrical 8, Cafeteria 7, IT 5, Water Treatment
-5, Recycling 4.5, Medical 3.5, Mining 3, Judicial 3, Chemical 3, Sheriff's
-Office 1. Mining is 3 and not SimSilo's 0.8, because 0.8% of a 600-person
-silo is four miners and no crew. The mine is where the Shaft Foreman, the
-Mine Depth Review Board and the rockfalls live. Version 2 had Mining at 12,
-which made the deadliest trade the third largest.
+  machinery trades 0.05, Supply and Recycling 0.04, Farms 0.03 and
+  Cafeteria 0.02. A crewmate is named as a witness. A fatal accident names
+  the dead and up to three of their crew. A cleaning names the Sheriff and
+  the Judge. A storyteller adds about one notable incident a year: a
+  rockfall or a pump failure takes a whole crew, a fire takes a corridor, a
+  theft takes a victim and someone from their crew or flat, and a dispute
+  takes two members of a committee. Nobody under 16 is named in any role
+  but a fire's resident. A theft once accused a baby who shared the
+  victim's flat, and `History._event` now refuses that outright.
 
 Every subsystem draws from its own `Random`, seeded `seed × 1000 + i`, where
 `i` is the subsystem's place in `history.STREAMS`. Python's tuple hash is
@@ -2608,6 +2601,107 @@ salted per process, so it cannot seed anything. Incidents write reports and
 change nothing else: a death at work or a cleaning is drawn by the death
 stream, and the incident stream only picks who is named. So a silo with
 incidents switched off has exactly the same people, and a test checks it.
+
+### Jobs and levels, after SimSilo
+
+Version 3's departments, titles and home levels come from SimSilo's
+measured workers (`design.md:688-701`), its `roles.toml` and its
+`levels.toml`, by way of `simsilo.py` and the hand-written mapping in
+`economy.py` (issue #138, phase 2). Versions 1 and 2 still read
+`generate.DEPARTMENTS`, and `V1_FINGERPRINT`, `V1_WRITTEN_AT_60` and
+`V2_FINGERPRINT` in `tests/test_silo.py` hold them where they were.
+
+The fourteen departments keep their names. SimSilo's twelve map onto them,
+and a department name is in the voices, the rooms, the committees and the
+authored entries; a new one would buy no accuracy. The department weights
+are SimSilo's share of its 3,786 workers:
+
+| SimSilo | workers | share | version 3 | weight | workers, seed 18 |
+|---|---:|---:|---|---:|---:|
+| farms, animals | 1,007 | 26.6% | Farms | 24 | 1,451 |
+| maintenance | 753 | 19.9% | Mechanical, Electrical, Water Treatment | 12 + 8 + 3.5 | 726 + 483 + 212 |
+| kitchens, processing, porters | 751 | 19.8% | Cafeteria, Chemical, Supply | 7 + 2 + 12 | 424 + 121 + 725 |
+| admin | 452 | 11.9% | IT, Judicial | 5 + 3 | 303 + 182 |
+| education | 400 | 10.6% | Nursery | 10 | 605 |
+| sanitation | 244 | 6.4% | Recycling | 6 | 363 |
+| medical | 133 | 3.5% | Medical | 3.5 | 212 |
+| mine | 29 | 0.8% | Mining | 3 | 182 |
+| sheriff | 17 | 0.4% | Sheriff's Office | 1 | 61 |
+
+Every department is within 0.02 points of its weight at seed 18 and seeds
+1 to 4, out of 5,967 to 6,050 workers. Three rows differ from SimSilo on
+purpose. Mining is 3 and not 0.8, because 0.8% of a 600-person silo is
+four miners and no crew, and the mine is where the Shaft Foreman, the Mine
+Depth Review Board and the rockfalls live. Version 2 had Mining at 12,
+which made the deadliest trade the third largest. The 2.2 points Mining
+takes come off Farms. Admin's 11.9 is IT and Judicial's 8, and the pump and
+plumbing shops are Water Treatment, so maintenance's three come to 23.5.
+
+SimSilo's 74 roles, 73 names (`baker` is in two departments), become 48
+new titles, appended after version 1's, which are kept verbatim. A role a
+version 1 title covers maps to it (`physician` is a Doctor, `driller` a
+Drill Hand), and the mayor's, judicial and IT offices, which are
+departments here, map to none: `economy.ROLE_TITLE`. Every title is an
+article with a `part_of` edge, so a title is unique silo-wide. SimSilo's
+`dispatcher` is a Freight Dispatcher, because the Sheriff's Office has a
+Dispatcher. Its `cleaner` is a Sweeper, because a cleaning here is an
+execution, and a Cleaner would share its word with the fate in BM25 and in
+a player's reading.
+
+A title is drawn by weight within its department (`TITLE_WEIGHTS_V3`), so
+the shares inside one are SimSilo's too. At seed 18:
+
+| | SimSilo | weights | seed 18 |
+|---|---:|---:|---:|
+| porters in Supply (Runner, Porter, Freight Dispatcher, Landing Keeper) | 245 to 250 | 50% | 47.8% |
+| animal keepers in Farms | 81 to 926 | 8% | 9.9% |
+| sanitation in Recycling | 244 to the recycler | 79% | 79.1% |
+| kitchen hands in the Cafeteria | 305 to processing | 75% | 74.5% |
+
+Seven departments move to SimSilo's band for their work, and seven already
+sat in theirs:
+
+| department | versions 1 and 2 | version 3 | SimSilo's band |
+|---|---:|---:|---|
+| Medical | 82, the Mids | **18, Up Top** | Hospital 17-19 |
+| IT | 34 | **31** | IT 29-33 |
+| Recycling | 108 | **100** | recycling 100-101 |
+| Supply | 61 | **102** | warehouse and library 102-107 |
+| Chemical | 96, the Mids | **130, Down Deep** | chem plant, Mechanical Upper 127-133 |
+| Water Treatment | 118, the Mids | **136, Down Deep** | treatment train 134-140 |
+| Mining | 138 | **142** | the mine adit, Deep 141-144 |
+| Cafeteria 1, Sheriff's Office 3, Judicial 5, Nursery 12, Farms 70, Electrical 126, Mechanical 140 | | unchanged | |
+
+That leaves five departments Up Top, four in the Mids and five Down Deep,
+so "which section" still has three answers worth scoring. `questions.py`
+reads the version from `meta`, so "which level is X's department on" is
+scored against the version's own table. The authored Generator Three log
+(Level 140) and the cistern pump report (Level 142) still sit where
+SimSilo's generators and sumps are. Two authored entries do not move with
+their departments: the solvent report has its fume hood on Level 96, and
+the screen-fitting note sends screens back to Level 34. They are shared by
+every version and version 1's card is built from them, so they are left
+as they are; under version 3 they read as work done away from the office.
+
+Carrying, burns and the fields now kill as SimSilo says they do, so the
+dead at work are no longer only miners and machinists. Killed at work,
+seed 18 with seeds 1 to 4 in brackets, and the rate over all five seeds
+against the loading:
+
+| department | before | after | per 1,000 worker-years | loading |
+|---|---:|---:|---:|---:|
+| Mining | 122 (102-122) | 138 (96-138) | 2.99 | 3.0 |
+| Mechanical | 84 (75-93) | 91 (75-91) | 0.52 | 0.5 |
+| Electrical | 68 (44-68) | 29 (29-72) | 0.51 | 0.5 |
+| Chemical | 10 (10-26) | 14 (7-17) | 0.45 | 0.5 |
+| Recycling | 0 | 11 (4-11) | 0.10 | 0.08 |
+| Supply | 0 | 9 (8-14) | 0.07 | 0.08 |
+| Cafeteria | 0 | 7 (3-7) | 0.05 | 0.04 |
+| Farms | 0 | 9 (7-12) | 0.03 | 0.03 |
+
+Electrical's 68 to 29 at seed 18 is the seed, not the change: its range
+over the five seeds is 29 to 72. A Recycling injury is new too, at 0.04 a
+worker-year, 3,089 of them at seed 18.
 
 ### The population holds, untuned
 
@@ -2617,21 +2711,21 @@ Living at seed 18, against a target of 10,000. Versions 1 and 2 are drawn at
 | year | version 1 | version 2 | version 3 |
 |---:|---:|---:|---:|
 | 0 | 50 | 42 | 10,000 |
-| 20 | 1,100 | 1,054 | 9,956 |
-| 40 | 1,858 | 1,904 | 9,969 |
-| 60 | 2,718 | 2,635 | 9,969 |
-| 80 | 3,290 | 3,091 | 9,984 |
-| 100 | 3,405 | 3,071 | 9,984 |
-| 120 | 3,505 | 3,054 | 9,981 |
-| 140 | 3,620 | 3,034 | 9,986 |
-| 160 | 3,651 | 3,034 | 9,997 |
-| 180 | 3,753 | 3,034 | 9,987 |
-| 200 | 3,494 | 3,038 | 9,971 |
-| 219 | 2,720 | 3,039 | 9,985 |
+| 20 | 1,100 | 1,054 | 9,959 |
+| 40 | 1,858 | 1,904 | 9,962 |
+| 60 | 2,718 | 2,635 | 9,982 |
+| 80 | 3,290 | 3,091 | 9,978 |
+| 100 | 3,405 | 3,071 | 9,967 |
+| 120 | 3,505 | 3,054 | 9,966 |
+| 140 | 3,620 | 3,034 | 9,988 |
+| 160 | 3,651 | 3,034 | 9,983 |
+| 180 | 3,753 | 3,034 | 9,991 |
+| 200 | 3,494 | 3,038 | 9,976 |
+| 219 | 2,720 | 3,039 | 9,982 |
 
-From year 60 on, version 3's living stayed between 9,928 and 10,017 at
-seeds 18 and 1 to 4: within 0.8% of the target, with nothing tuned. It sits
-about 25 below the target on average, which is where the rule balances. A
+From year 60 on, version 3's living stayed between 9,932 and 10,020 at
+seeds 18 and 1 to 4: within 0.7% of the target, with nothing tuned. It sits
+about 20 below the target on average, which is where the rule balances. A
 ticket succeeds 77.6% of the time, so the births equal the deaths only when
 a quarter of the gap makes up the shortfall.
 
@@ -2653,33 +2747,40 @@ For everyone born in years 0 to 120, all of whom are dead by the present:
 
 | | version 1 | version 2 | version 3 | SimSilo |
 |---|---:|---:|---:|---:|
-| life expectancy at birth | 71.4 | 68.0 | 78.0 (77.7-78.0) | 78 |
-| modal age at an adult death | 83 | 74 | 87 (85-88) | 85 |
-| alive at 65 | 74.1% | 69.4% | 84.9% (84.5-84.9%) | 85% |
-| alive at 80 | 28.2% | 29.7% | 56.0% (55.5-56.0%) | 53% |
-| births a year, years 60-219 | 45.4 | 44.7 | 127.7 (127.7-128.9) | about 135 |
-| deaths a year, years 60-219 | 45.1 | 41.9 | 127.8 (127.8-129.1) | about 135 |
+| life expectancy at birth | 71.4 | 68.0 | 78.1 (77.7-78.1) | 78 |
+| modal age at an adult death | 83 | 74 | 84 (84-87) | 85 |
+| alive at 65 | 74.1% | 69.4% | 85.2% (84.1-85.2%) | 85% |
+| alive at 80 | 28.2% | 29.7% | 56.5% (55.3-56.5%) | 53% |
+| births a year, years 60-219 | 45.4 | 44.7 | 128.2 (127.9-128.9) | about 135 |
+| deaths a year, years 60-219 | 45.1 | 41.9 | 128.1 (127.9-129.0) | about 135 |
 
 Seed 18, with the range over seeds 18 and 1 to 4 in brackets. The mode moves
-between 85 and 88 from seed to seed because the curve is flat at the top.
+between 84 and 88 from seed to seed because the curve is flat at the top.
 Births and deaths run lower than SimSilo's because the same 10,000 live
 longer here than e0 = 78 implies: 10,000 / 78 is 128.
+
+SimSilo's jobs (above) moved these by less than a seed does. Before them,
+the same column read 78.0 (77.7-78.0), 87 (85-88), 84.9% (84.5-84.9%),
+56.0% (55.5-56.0%), 127.7 (127.7-128.9) and 127.8 (127.8-129.1). The new
+fatal shares add about 40 deaths at work in 220 years to some 28,000, which
+is not enough to move e0; the careers stream drawing titles by weight
+reshuffles every later draw, and that is the rest.
 
 The age pyramid at the present, at seed 18:
 
 | age | version 1 | version 2 | version 3 |
 |---|---:|---:|---:|
-| 0-9 | 21 | 391 | 1,150 |
-| 10-19 | 142 | 428 | 1,237 |
-| 20-29 | 314 | 428 | 1,271 |
-| 30-39 | 492 | 413 | 1,234 |
-| 40-49 | 500 | 397 | 1,298 |
-| 50-59 | 528 | 369 | 1,153 |
-| 60-69 | 375 | 310 | 1,131 |
-| 70-79 | 221 | 186 | 850 |
-| 80-89 | 62 | 72 | 517 |
-| 90-99 | 0 | 8 | 140 |
-| 100 | 0 | 0 | 4 |
+| 0-9 | 21 | 391 | 1,180 |
+| 10-19 | 142 | 428 | 1,261 |
+| 20-29 | 314 | 428 | 1,308 |
+| 30-39 | 492 | 413 | 1,277 |
+| 40-49 | 500 | 397 | 1,237 |
+| 50-59 | 528 | 369 | 1,186 |
+| 60-69 | 375 | 310 | 1,031 |
+| 70-79 | 221 | 186 | 854 |
+| 80-89 | 62 | 72 | 527 |
+| 90-99 | 0 | 8 | 120 |
+| 100 | 0 | 0 | 1 |
 
 Version 3's is the shape a stable population has: flat to fifty, then
 falling.
@@ -2698,17 +2799,19 @@ Versions 1 and 2 are as measured above:
 | living under 16 with a job | 94 | 0 | 0 |
 | died before 16 with a job | 47 | 0 | 0 |
 | working Sheriffs / Judges / Doctors | 46 / 21 / 28 | 1 / 1 / 6 | 1 / 1 / 6 at every seed |
-| children among the living | 3.5% | 21.6% | 19.0% (19.0-19.6%) |
-| living under 4 | 0 | 129 | 394 (347-406) |
-| people | 10,000 | 9,999 | 38,009 (38,009-38,095) |
-| living | 2,655 | 3,002 | 9,985 (9,963-9,985) |
+| children among the living | 3.5% | 21.6% | 19.0% (18.9-19.5%) |
+| living under 4 | 0 | 129 | 397 (383-410) |
+| people | 10,000 | 9,999 | 38,139 (38,064-38,154) |
+| living | 2,655 | 3,002 | 9,982 (9,967-9,984) |
 | generate and write | 2.9 s | 3.1 s | 27.5-30.4 s |
 
 Generation takes 27.5 to 30.4 s, against version 2's 3.1, and the higher
 figure is not clean. It was taken on a shared machine at a load average of
 18 on 8 cores, when the simulation alone took 8.9 s against 7.0 to 8.0 s on
 a quieter run. The write is the rest of it: the archive is 3.8 times the
-people and 3.8 times the edges (541,587).
+people and 3.8 times the edges (543,508). SimSilo's jobs cost nothing
+measurable: on one machine minutes apart, generate and write took 17.3 s
+with them and 17.4 s without.
 
 The simulation was 14 s before a profile found the founding comparing every
 household against every child with a dataclass `__eq__`. Profiled again
@@ -2718,9 +2821,9 @@ after the kinship fix, nothing in it stands out: the yearly death draw is
 
 Version 3 runs ten or eleven generations deep, where the drawn versions have
 seven. `founding_father` climbs `father_is` to a founder, and
-`CLIMB_LIMIT` of 8 reaches generation 7. At seed 18, then, 25,260 of the
-30,276 people who are not founders reach theirs, which is 83.4%. The other
-5,016, in generations 8 to 11, find none, so the hop limit shows in this
+`CLIMB_LIMIT` of 8 reaches generation 7. At seed 18, then, 25,488 of the
+30,406 people who are not founders reach theirs, which is 83.8%. The other
+4,918, in generations 8 to 11, find none, so the hop limit shows in this
 corpus again. `tests/test_silo.py` asserts both halves: every generation up
 to 7 answers and every one beyond does not.
 
@@ -2730,15 +2833,21 @@ Events at seed 18, with seeds 1 to 4 in brackets:
 
 | kind | events |
 |---|---:|
-| Injury | 37,145 (37,080-37,516) |
-| Fatal accident | 284 (256-295) |
-| Sending to clean | 64 (64-88) |
-| Theft | 54 (41-54) |
-| Dispute | 46 (45-61) |
-| Fire | 43 (34-43) |
-| Rockfall | 42 (29-45) |
-| Pump failure | 38 (37-48) |
-| Transfer | 3 (2-6) |
+| Injury | 40,394 (40,394-40,684) |
+| Fatal accident | 308 (284-308) |
+| Sending to clean | 91 (86-96) |
+| Theft | 62 (47-65) |
+| Dispute | 49 (45-57) |
+| Rockfall | 41 (32-41) |
+| Fire | 38 (37-40) |
+| Pump failure | 25 (25-41) |
+| Transfer | 6 (2-7) |
+
+Injuries rose from 37,145 (37,080-37,516) when Recycling's carrying went in,
+at 0.04 a worker-year, and Farms grew from 22 to 24. Fatal accidents rose
+from 284 (256-295) with the new fatal shares (see "Jobs and levels, after
+SimSilo"). The storyteller's kinds did not change; their counts moved with
+the seed's draws.
 
 Transfers are rare because a 16-year-old is hired where staff are short, so
 a department seldom has a whole worker of surplus. A person lives in 2.2
@@ -2774,22 +2883,32 @@ python data/silo/cases.py --db silo3.db --seeds 100 --motive-report   # the moti
 
 The first made 100 cases from 100 seeds, none refused. The circle is 4.6
 suspects (4 to 6), against 4.9 in version 1 and 5.3 in version 2, and the
-spouse did it 5% of the time. Retirees are left out of the colleague tier,
-because they keep a department and shift on the record without working
-them. They can still be suspects as a spouse, a housemate or a neighbour.
+spouse did it 12% of the time, against 7% for the same generator on the
+corpus before SimSilo's jobs (5% before #135). That gap is the corpus, not
+the change. The case seeds all draw from one pool of about a hundred
+victims, the last year's dead, and the share of them with a living spouse
+runs from 39% to 60% between corpora. Over twelve corpora of 200 cases
+each, the spouse did it 11.3% of the time with SimSilo's jobs (7.0 to
+17.5%) and 10.4% without, a paired difference of +0.9 ± 0.7 points, which
+is not significant. Seeds 18 and 1 happen to be the two largest
+differences in that set. Retirees are left out of the colleague tier, because they keep a department
+and shift on the record without working them. They can still be suspects as
+a spouse, a housemate or a neighbour.
 
 The number #126 asked for is how many suspects in a circle were named in an
-event with the victim, injuries included. It is **0.01 per case**: one
-suspect in one case of 100, and never the killer. The log, as it stands, does
-not discriminate a motive.
+event with the victim, injuries included. It is **0.00 per case**: no
+suspect in any case of 100 (0.01 before SimSilo's jobs, one suspect in one
+case, and never the killer). The log, as it stands, does not discriminate a
+motive.
 
 The reason is who the victims are. A case kills somebody who died of
 natural causes in the last year, which in a population with e0 = 78 means
-somebody of 77.6 on average, most of them retired. 58 of the 100 victims are
-named in any event at all, and the latest is a median 29 years before the
-death, mostly an injury with a witness long since dead. The suspects are the
-living who were close, and their events are their own: 2.39 of the 4.6 in a
-circle are named in some event, just not one with the victim. An event
+somebody of 82.0 on average (77.6 before), most of them retired. 67 of the
+100 victims are named in any event at all (58 before), and the latest is a
+median 26 years before the death (29), mostly an injury with a witness long
+since dead. The suspects are the living who were close, and their events
+are their own: 2.70 of the 4.6 in a circle (2.39) are named in some event,
+just not one with the victim. An event
 shared with the victim needs a victim who still works, or an event kind that
 lasts, such as a grudge, a debt or an inheritance. Neither is in the log yet.
 
@@ -2801,32 +2920,45 @@ share one classifier, trained on version 1's questions, because the
 classifier's labels are `relationpaths.PATHS` and do not change with the
 corpus:
 
-| file | version 1 | version 3 |
-|---|---:|---:|
-| file | version 1 | version 3, every event an article | version 3, notable events only |
-|---|---:|---:|---:|
-| `SILO.bin` | 58.6 KB | 58.9 KB | 58.8 KB |
-| `SILO.IDX` | 5.0 MB | 8.8 MB | 7.1 MB |
-| `SILO.DAT` | 1.2 MB | 9.4 MB | 5.2 MB |
-| `SILO.GRF` | 2.1 MB, 142,749 edges, 21 relations | 10.6 MB, 729,473 edges, 26 relations | 7.9 MB, 541,587 edges, 24 relations |
-| `SILO.NAM` | 0.2 MB, 23,302 names | 1.1 MB, 121,376 names | 0.8 MB, 84,039 names |
-| articles scored in SRAM | 13,302 of 502,016 | 83,302 | 46,030 |
-| `buildworld --floors all` | 358,956 bytes, 187 rooms, 2,088 doors | 862,772 bytes, 223 rooms | 864,938 bytes, 223 rooms, 4,680 doors |
+| file | version 1 | version 3, every event an article | version 3, notable events only | version 3, SimSilo's jobs |
+|---|---:|---:|---:|---:|
+| `SILO.bin` | 58.6 KB | 58.9 KB | 58.8 KB | 58.8 KB |
+| `SILO.IDX` | 5.0 MB | 8.8 MB | 7.1 MB | 7.1 MB (+7,709 bytes) |
+| `SILO.DAT` | 1.2 MB | 9.4 MB | 5.2 MB | 5.2 MB (+5,496) |
+| `SILO.GRF` | 2.1 MB, 142,749 edges, 21 relations | 10.6 MB, 729,473 edges, 26 relations | 7.9 MB, 541,587 edges, 24 relations | 7.9 MB (+27,977), 543,508 edges, 24 relations |
+| `SILO.NAM` | 0.2 MB, 23,302 names | 1.1 MB, 121,376 names | 0.8 MB, 84,039 names | 0.8 MB (+3,276), 84,403 names |
+| articles scored in SRAM | 13,302 of 502,016 | 83,302 | 46,030 | 46,264 |
+| `buildworld --floors all` | 358,956 bytes, 187 rooms, 2,088 doors | 862,772 bytes, 223 rooms | 864,938 bytes, 223 rooms, 4,680 doors | 862,513 bytes, 223 rooms, 4,680 doors |
 
-The middle column is the first draft, which made an article of every
+The second column is the first draft, which made an article of every
 injury. With only the 574 notable events as articles, the event log is 3,238
 edges: 2,664 `took_part_in` and 574 `event_at`. At the 14.6 bytes an edge
 both cards pack at, that is about 47 KB of `SILO.GRF`, against 2.4 MB
 before. Retirements are 25,469 edges more. What is left of the growth is
 people: 38,009 of them against 10,000.
 
+The last column is this version as it now stands, built with the same
+classifier as the one before it so the two differ only in the corpus:
+44,459 bytes more in all. The 48 new titles are 48 articles and 48
+`part_of` edges, about 9 KB at 167 bytes an article and 14.6 an edge. The
+rest is a slightly larger archive at this seed, 38,139 people rather than
+38,009, and 620 notable events rather than 574: 2,699 `took_part_in` and
+620 `event_at` edges.
+
 The world still fits its one-byte room ids, with 32 to spare against
-version 1's 68, because 65 floors are opened against 29. It places 6 things
-rather than 10. That is not the history's doing: `items.py` builds its
-puzzle on the first cleaning by name, and at this seed that person never
-married, so the seven things that need a spouse are dropped, as `items.seed`
-reports. No new relation is
-in `relationpaths.PATHS`, so the classifier cannot yet be asked about an
+version 1's 68, because 65 floors are opened against 29. Seven departments
+are on other landings and the room count is unchanged. Before SimSilo's
+jobs it placed 6 things rather than 10. That was not the history's doing:
+`items.py` builds its puzzle on the first cleaning by name, and at this
+seed that person never married, so the seven things that need a spouse
+were dropped, as `items.seed` reports. Now the first cleaning is somebody
+else, and all 10 are placed, 7 of them naming something on the card. The
+world is 2,499 bytes smaller all the same, against 865,012 for the code
+before SimSilo's jobs (864,938 when the column before was measured; #135
+added 74). A world is mostly names beside doors: the living's names are
+1,904 bytes shorter at this seed, and the department rooms, which now list
+SimSilo's titles, are 570 bytes longer. No new relation is in
+`relationpaths.PATHS`, so the classifier cannot yet be asked about an
 event. The card carries the edges, and the walk reaches them through
 `LOOKUP` and the record listing.
 
@@ -2872,6 +3004,7 @@ The card is seven files in this directory, in the order they run:
 | `schema.py` | the database — tables, views, and what is not a table |
 | `generate.py` | the simulation, and the writer |
 | `history.py` | `--demography 3`, a silo lived a year at a time |
+| `economy.py` | version 3's titles, their weights and its home levels, mapped from SimSilo |
 | `authored.py` | written entries, into the same tables — optional, and re-run after `generate.py` |
 | `questions.py` | what a graph walk can reach, against ground truth |
 | `relationpaths.py` | templated questions, labelled with the path they mean |
