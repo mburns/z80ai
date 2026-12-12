@@ -111,6 +111,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Iterator, Sequence
 
     from motives import Ledger
+    from upkeep import Upkeep
 
 DB_PATH = Path(__file__).resolve().parent.parent / "silo.db"
 
@@ -417,6 +418,8 @@ class World:
         self.crew_joined: dict[int, int] = {}
         #: Version 3: possessions, grudges, debts and secrets.
         self.ledger: Ledger | None = None
+        #: Version 3: the plant's units, parts, ledgers and requisitions.
+        self.upkeep: Upkeep | None = None
 
     def __len__(self) -> int:
         return len(self.people)
@@ -1446,7 +1449,8 @@ def write(db: sqlite3.Connection, world: World, seed: int,
           planted: int = 0) -> dict[str, int]:
     """Everything, in one transaction."""
     cohorts = world.cohorts
-    for table in ("participant", "event", "tenancy",
+    for table in ("requisition", "part_ledger", "asset_ledger", "part", "asset",
+                  "participant", "event", "tenancy",
                   "residence", "membership", "apartment", "cohort", "edge",
                   "entity_type", "property", "category", "fact", "article"):
         db.execute(f"DELETE FROM {table} WHERE source = ?", (SOURCE,))

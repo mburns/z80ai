@@ -1312,7 +1312,9 @@ w = history.simulate(3, 250)
 rows = [(p.name, p.born, p.died, p.spouses, p.tenancies, p.events, p.crew, p.seats,
          p.traits) for p in w.people]
 print(hashlib.sha256(repr((rows, [(e.title, e.roles) for e in w.events],
-                           w.ledger.edges, w.ledger.kept)).encode()).hexdigest())
+                           w.ledger.edges, w.ledger.kept, w.upkeep.part_rows,
+                           w.upkeep.asset_rows, w.upkeep.requisitions,
+                           w.upkeep.crew_now)).encode()).hexdigest())
 """
 
 
@@ -1415,7 +1417,7 @@ def _shared_flats(world) -> list:
 #: Roles in which somebody does something, and so must be old enough to.
 _AGENTS = ("accused", "victim", "party", "witness", "crew", "injured", "killed",
            "cleaned", "sheriff", "judge", "transferred", "kin", "accuser",
-           "lender", "borrower", "appointed", "passed over")
+           "lender", "borrower", "appointed", "passed over", "refused")
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])
@@ -1937,3 +1939,232 @@ def test_v3_only_a_pair_whose_grudges_sum_to_live_gets_an_edge(lived):
             if sum(x.strength(generate.NOW) for x in v) >= motives.LIVE}
     assert live and len(live) < len(both_alive)
     assert {k for k in edges if k in both_alive} == live
+
+
+# --- version 3: the plant (issue #138, phase 3) ---------------------------------
+
+
+def _plant(history, seed: int, target: int, knock: float):
+    """One history at a given shop-knock rate: (the `Upkeep`, the world)."""
+    import upkeep
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(upkeep, "SHOP_KNOCK", knock)
+        h = history.History(seed, target)
+        return h.upkeep, h.run()
+
+
+@pytest.fixture(scope="session")
+def calm(history):
+    """Seeds 1 to 4 with no knocks: SimSilo's baseline, which never runs short."""
+    return [_plant(history, seed, 300, 0.0) for seed in (1, 2, 3, 4)]
+
+
+@pytest.fixture(scope="session")
+def knocked(history):
+    """A silo whose shops are knocked twice as often as the default, at a
+    seed where that ran some stores dry and not others: 25 failures for want
+    of a part, 21 of them refused, 4 filled late."""
+    return _plant(history, 3, 300, 0.04)
+
+
+def test_v3_switching_the_plant_off_changes_no_birth(history, lived):
+    """The plant reads the staff, the crews and the Quartermaster, and
+    writes only reports and its own ledgers."""
+    import upkeep
+
+    without = history.simulate(SEED, PEOPLE, plant=False)
+    assert _fingerprint(lived) == _fingerprint(without)
+    assert {e.kind for e in without.events} & set(upkeep.KINDS) == set()
+    assert without.upkeep is None
+    assert {e.kind for e in lived.events} >= {upkeep.PUMP_FAILURE, upkeep.GENERATOR_TRIP}
+
+
+def test_v3_the_same_seed_keeps_the_same_plant(history):
+    once, _ = _plant(history, 2, 300, 0.05)
+    again, _ = _plant(history, 2, 300, 0.05)
+    assert once.part_rows == again.part_rows
+    assert once.asset_rows == again.asset_rows
+    assert once.failures == again.failures
+    assert once.requisitions == again.requisitions
+
+
+def test_v3_no_part_is_used_from_an_empty_store(knocked):
+    """Each year's stock is last year's, plus what the shop made, less what
+    was used, and never below nothing; the founding store is a year's use."""
+    plant, _ = knocked
+    held = dict(plant.demand)
+    wrong = []
+    for year, part, _, made, used, stock in plant.part_rows:
+        if used > held[part] + made + 1e-9 or stock < 0 \
+                or stock != pytest.approx(held[part] + made - used, abs=1e-6):
+            wrong.append((year, part, held[part], made, used, stock))
+        held[part] = stock
+    assert wrong == []
+    assert any(used < need for _, _, need, _, used, _ in plant.part_rows)
+
+
+def test_v3_without_knocks_every_part_ends_each_year_at_ninety_days(calm):
+    """SimSilo's baseline holds every line at 80 to 90 days of demand
+    (`design.md:966-969`), and so does ours with no knocks."""
+    days = {round(stock / need * 365, 6) for plant, _ in calm
+            for _, _, need, _, _, stock in plant.part_rows}
+    assert min(days) >= 80
+    assert max(days) <= 90
+
+
+def test_v3_without_knocks_the_plant_stays_in_good_order(calm):
+    for plant, _ in calm:
+        conditions = [c for _, _, c in plant.asset_rows]
+        assert sum(conditions) / len(conditions) >= 0.95
+        assert not any(f.short for f in plant.failures)
+        assert plant.requisitions == []
+
+
+def test_v3_failures_follow_each_units_share_of_the_hours(calm):
+    """With every unit in good order, a class fails in proportion to its
+    upkeep hours: a chi-squared over the 24 classes and seeds 1 to 4, under
+    the 0.1% critical value for 23 degrees of freedom."""
+    from collections import Counter
+
+    import economy
+
+    expected: Counter = Counter()
+    seen: Counter = Counter()
+    for plant, _ in calm:
+        for i, unit in enumerate(economy.UNITS):
+            expected[unit.asset.name] += plant.weight[i]
+        seen.update(economy.UNITS[f.unit].asset.name for f in plant.failures)
+    total = sum(seen.values())
+    scale = total / sum(expected.values())
+    chi2 = sum((seen[k] - e * scale) ** 2 / (e * scale) for k, e in expected.items())
+    assert len(expected) == 24
+    assert min(expected.values()) * scale >= 5
+    assert chi2 < 49.73
+
+
+def test_v3_a_unit_taken_down_reports_nothing_after(calm, knocked):
+    """The authored Generator Three log has Generator One taken down in year
+    206; no report of it may come later, and it uses no parts after."""
+    import economy
+
+    for plant, world in [*calm, knocked]:
+        late = [world.events[f.event].title for f in plant.failures
+                if economy.UNITS[f.unit].title == "Generator One"
+                and world.events[f.event].year >= 206]
+        assert late == []
+        assert max(y for y, i, _ in plant.asset_rows if economy.UNITS[i].title
+                   == "Generator One") == 205
+    assert economy.OUT_OF_SERVICE == {"Generator One": 206}
+
+
+def test_v3_every_plant_report_concerns_a_unit_on_the_card(silo_v3):
+    """A plant report has one `concerned` edge, to an asset article whose
+    title is in the report's cause; a `short_of` edge goes to a part."""
+    import upkeep
+
+    _, schema, db = silo_v3
+    kinds = ", ".join("?" * len(upkeep.KINDS))
+    reports = db.execute(f"SELECT title, cause FROM event WHERE source = ? AND kind IN ({kinds})",
+                         (schema.SOURCE, *upkeep.KINDS)).fetchall()
+    concerned = dict(db.execute(
+        "SELECT e.subject, e.object FROM edge e JOIN entity_type t "
+        "ON t.source = e.source AND t.entity = e.object AND t.kind = 'asset' "
+        "WHERE e.source = ? AND e.relation = 'concerned'", (schema.SOURCE,)).fetchall())
+    assert len(reports) > 100
+    assert {title for title, _ in reports} == set(concerned)
+    assert all(cause.startswith(concerned[title] + ", ") for title, cause in reports)
+    stray = db.execute(
+        "SELECT COUNT(*) FROM edge e WHERE e.source = ? AND e.relation = 'short_of' "
+        "AND NOT EXISTS (SELECT 1 FROM entity_type t WHERE t.source = e.source "
+        "AND t.entity = e.object AND t.kind = 'part')", (schema.SOURCE,)).fetchone()[0]
+    assert stray == 0
+
+
+def test_v3_a_failure_for_want_of_a_part_has_a_requisition_and_a_short_ledger(knocked):
+    """Fair play: the part a report blames was short in the store that year,
+    and the requisition for it names the same report."""
+    import economy
+
+    plant, world = knocked
+    short = [f for f in plant.failures if f.short]
+    ledger = {(year, part): (need, used) for year, part, need, _, used, _ in plant.part_rows}
+    asked = {r.event: r for r in plant.requisitions}
+    assert len(short) >= 10
+    assert set(asked) == {f.event for f in short}
+    for f in short:
+        e, r = world.events[f.event], asked[f.event]
+        need, used = ledger[e.year, f.part]
+        assert used < need
+        assert (r.year, r.unit, r.part) == (e.year, f.unit, f.part)
+        assert f.part in dict(economy.UNITS[f.unit].asset.parts_bill)
+        assert e.cause.endswith(f"for want of {economy.PART_TITLES[f.part].lower()}")
+
+
+def test_v3_a_refusal_comes_from_that_years_quartermaster_and_an_empty_store(knocked):
+    """The Quartermaster who refused was in office that year - the holder
+    whose service ended soonest after it - and the store held less than one
+    of the part when the year began."""
+    import upkeep
+
+    plant, world = knocked
+    people = world.people
+    never = 10**6
+    ended = sorted((min(never if p.died is None else p.died,
+                        never if p.retired is None else p.retired), p.index)
+                   for p in people if p.job == upkeep.QUARTERMASTER)
+    opening = {(year + 1, part): stock for year, part, *_, stock in plant.part_rows}
+    opening.update({(1, part): need for part, need in plant.demand.items()})
+    # One Quartermaster at a time: a term starts where the last one ended.
+    starts = [0, *(end for end, _ in ended)]
+    terms = [(start, end, i) for start, (end, i) in zip(starts, ended, strict=False)]
+    refused = [r for r in plant.requisitions if r.outcome == upkeep.REFUSED]
+    late = [r for r in plant.requisitions if r.outcome == upkeep.FILLED_LATE]
+    assert len(refused) >= 10
+    assert late
+    for r in refused:
+        assert [i for start, end, i in terms if start <= r.year < end] == [r.decided_by]
+        assert opening[r.year, r.part] < 1
+        assert (r.decided_by, "refused") in world.events[r.event].roles
+    assert all(opening[r.year, r.part] >= 1 for r in late)
+
+
+def test_v3_a_machine_shop_knocked_to_nothing_mends_itself_again(history):
+    """The Machine Shop makes the bolts that mend it. Without a floor on its
+    tools it sat at condition 0 for good, its bolts short for want of its
+    own capacity; with one it is back to 0.9 within 30 years."""
+    import economy
+    import upkeep
+
+    shop = next(i for i, u in enumerate(economy.UNITS) if u.asset.name == "machine_shop")
+    year = upkeep.Upkeep.year
+
+    def knocked_in_year_50(self, y):
+        if y == 50:
+            self.condition[shop] = 0.0
+        year(self, y)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(upkeep, "SHOP_KNOCK", 0.0)
+        patch.setattr(upkeep.Upkeep, "year", knocked_in_year_50)
+        plant = history.History(1, 300)
+        plant.run()
+    condition = {y: c for y, i, c in plant.upkeep.asset_rows if i == shop}
+    assert condition[50] < 0.1
+    assert max(condition[y] for y in range(51, 81)) >= 0.9
+
+
+def test_v3_no_store_stays_short_for_long_at_the_default_knock_rate(history):
+    """Measured over seeds 1 to 4 at 300 people and the default knock rate:
+    the longest run of short years for one part is 6. A bound of 8 holds
+    that with two years to spare, and fails if a shop can no longer mend."""
+    import upkeep
+
+    longest = 0
+    for seed in (1, 2, 3, 4):
+        plant, _ = _plant(history, seed, 300, upkeep.SHOP_KNOCK)
+        run: dict[str, int] = {}
+        for _, part, need, _, used, _ in plant.part_rows:
+            run[part] = run.get(part, 0) + 1 if used < need - 1e-9 else 0
+            longest = max(longest, run[part])
+    assert longest <= 8
