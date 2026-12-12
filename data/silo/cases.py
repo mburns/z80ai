@@ -200,9 +200,16 @@ def _victims(db: sqlite3.Connection) -> list[tuple[str, int, str, str, str]]:
 
 
 def _alive(db: sqlite3.Connection, name: str) -> bool:
-    row = db.execute("SELECT died FROM person WHERE source = ? AND name = ?",
-                     (schema.SOURCE, name)).fetchone()
-    return row is not None and row[0] is None
+    """Alive, and old enough to be accused.
+
+    A trade is the test of age. Under `--demography 1` everybody has one, so
+    this is only "alive" there and every case it made is unchanged; under 2 a
+    child has none, and a neighbour's four-year-old stops turning up as the
+    killer - which, over 100 seeds, it did eight times.
+    """
+    row = db.execute("SELECT died, occupation FROM person WHERE source = ? "
+                     "AND name = ?", (schema.SOURCE, name)).fetchone()
+    return row is not None and row[0] is None and row[1] is not None
 
 
 def _flat(db: sqlite3.Connection, name: str) -> tuple[str, int] | None:

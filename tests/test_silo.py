@@ -15,11 +15,14 @@ bearings. Two implementations of one idea, written to disagree if either is
 wrong.
 
 The corpus is built once per session at 600 people rather than 10,000. Same
-seven generations, same shape, about a fifth of a second.
+seven generations, same shape, about a fifth of a second. It is built twice,
+once per `--demography`, and every invariant here holds for both; the checks
+only version 2 passes - the ones issue #125 is about - are at the end.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -34,8 +37,7 @@ PEOPLE = 600
 SEED = 5
 
 
-@pytest.fixture(scope="session")
-def silo(tmp_path_factory, request):
+def _corpus(tmp_path_factory, demography: int):
     """Generate a small corpus, and hand back (module, module, connection)."""
     import sys
 
@@ -45,12 +47,37 @@ def silo(tmp_path_factory, request):
     import generate
     import schema
 
-    db_path = tmp_path_factory.mktemp("silo") / "silo.db"
-    world = generate.populate(Random(SEED), SEED, PEOPLE)
+    db_path = tmp_path_factory.mktemp(f"silo-v{demography}") / "silo.db"
+    world = generate.populate(Random(SEED), SEED, PEOPLE, demography)
     db = schema.connect(db_path, migrate=True)
     generate.write(db, world, SEED)
     db.row_factory = sqlite3.Row
     return generate, schema, db
+
+
+@pytest.fixture(scope="session", params=[1, 2], ids=["v1", "v2"])
+def silo(tmp_path_factory, request):
+    """The corpus under each demography in turn."""
+    return _corpus(tmp_path_factory, request.param)
+
+
+@pytest.fixture(scope="session")
+def silo_v2(tmp_path_factory):
+    return _corpus(tmp_path_factory, 2)
+
+
+@pytest.fixture(scope="session")
+def modules():
+    """`generate` and `schema`, for the tests that read no corpus."""
+    import sys
+
+    for path in (str(REPO), str(REPO / "data" / "silo")):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    import generate
+    import schema
+
+    return generate, schema
 
 
 @pytest.fixture(scope="session")
@@ -80,7 +107,7 @@ def planted(tmp_path_factory):
     return anomalies, db
 
 
-def test_a_count_label_names_the_end_the_subjects_come_from(silo):
+def test_a_count_label_names_the_end_the_subjects_come_from(modules):
     """`resolve` decides who a question is worth asking about, and a count runs
     backwards: "how many children does X have" counts `child_of` records
     pointing *at* X, so X has to be an object of that relation rather than a
@@ -201,9 +228,9 @@ def test_every_address_matches_its_generated_column(silo):
     assert wrong == []
 
 
-def test_the_address_format_is_the_one_that_was_asked_for(silo):
+def test_the_address_format_is_the_one_that_was_asked_for(modules):
     """`FLOOR TIME RING` - "42 600 A" is floor 42, six o'clock, inner ring."""
-    _, schema, _ = silo
+    _, schema = modules
     assert schema.address(42, 360, "A") == "42 600 A"
     assert schema.address(1, 0, "C") == "1 1200 C"
     assert schema.address(144, 690, "B") == "144 1130 B"
@@ -431,7 +458,7 @@ def test_extra_wordings_train_without_moving_what_is_scored(silo):
     assert not {q for q, _ in more_unseen} & written
 
 
-def test_every_answerable_path_ends_on_the_same_grammar(silo):
+def test_every_answerable_path_ends_on_the_same_grammar(modules):
     """Twenty-one trained wordings apiece, by two different routes.
 
     Six paths were taken to twenty-four *inside* `PATHS` by the prefix repair
@@ -536,7 +563,7 @@ def test_the_hop_limit_is_still_what_stops_a_climb(silo, monkeypatch):
     assert reached[deepest] == {False}
 
 
-def test_the_generator_stops_long_before_the_card_does(silo):
+def test_the_generator_stops_long_before_the_card_does(modules):
     """Issue #62 assumed the card was what limited this corpus. It is not.
 
     A search card scores 502,016 articles (`buildwikibin.max_docs`), and the
@@ -553,7 +580,7 @@ def test_the_generator_stops_long_before_the_card_does(silo):
     if a generator change ever put them past it, `buildwikibin`'s assertion
     would start firing from `data/silo/buildcard.py` with no warning here.
     """
-    generate, _schema, _db = silo
+    generate, _schema = modules
     import buildwikibin
 
     ceiling = buildwikibin.max_docs(
@@ -566,18 +593,41 @@ def test_the_generator_stops_long_before_the_card_does(silo):
         generate.populate(Random(18), 18, 37_559)
 
 
-def test_the_same_seed_builds_the_same_silo(silo):
+def _fingerprint(world) -> str:
+    """Every simulated field of every person, as one digest."""
+    rows = [(p.name, p.born, p.died, p.fate, p.father, p.mother, p.spouses,
+             p.department, p.job, p.shift, p.home, p.moved, p.school, p.crew,
+             p.seats) for p in world.people]
+    return hashlib.sha256(repr(rows).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("demography", [1, 2])
+def test_the_same_seed_builds_the_same_silo(modules, demography):
     """Faker is seeded, so a corpus is reproducible from its number alone.
 
     Which is what lets the database stay out of git: a 25MB file that three
     seconds rebuilds exactly is not something to commit.
     """
-    generate, _, _ = silo
-    again = generate.populate(Random(SEED), SEED, PEOPLE)
-    once = generate.populate(Random(SEED), SEED, PEOPLE)
-    assert [p.name for p in again.people] == [p.name for p in once.people]
-    assert [p.home for p in again.people] == [p.home for p in once.people]
-    assert [p.crew for p in again.people] == [p.crew for p in once.people]
+    generate, _ = modules
+    again = generate.populate(Random(SEED), SEED, PEOPLE, demography)
+    once = generate.populate(Random(SEED), SEED, PEOPLE, demography)
+    assert _fingerprint(again) == _fingerprint(once)
+
+
+def test_version_one_is_still_the_corpus_the_readme_measured(modules):
+    """`--demography 1` is the default and must not move.
+
+    `data/silo/README.md`, `tests/transcripts/case7.txt` and CASE7.bin were
+    all made from it, so a change to the generator that shifts one draw of
+    the shared `Random` changes every one of them. Pinned at the fixture size;
+    the full 10,000 was checked byte for byte when version 2 went in.
+    """
+    generate, _ = modules
+    world = generate.populate(Random(SEED), SEED, PEOPLE)
+    assert _fingerprint(world) == V1_FINGERPRINT
+
+
+V1_FINGERPRINT = "3e72393bec8c2986d247be1aa981fa5b5bea7ec506ea886bb1667947bb61341c"
 
 
 def test_every_phrase_the_classifier_knows_is_a_path_the_card_can_walk(silo):
@@ -632,15 +682,15 @@ def test_every_phrase_the_classifier_knows_is_a_path_the_card_can_walk(silo):
                if path is not None) <= PATH_STRIDE
 
 
-def test_the_climbs_are_registered_by_importing_the_corpus(silo):
+def test_the_climbs_are_registered_by_importing_the_corpus(modules):
     import libgraph
 
-    generate, _, _ = silo
+    generate, _ = modules
     for name, step in generate.CLIMBS.items():
         assert libgraph.CLIMB[name] == step
 
 
-def test_the_card_builder_takes_its_arguments_as_arguments(silo):
+def test_the_card_builder_takes_its_arguments_as_arguments(modules):
     """`buildcard.py` calls `buildwikisearch.main(argv)` rather than setting
     `sys.argv` around it, which only works because `main` accepts a list."""
     import inspect
@@ -650,14 +700,14 @@ def test_the_card_builder_takes_its_arguments_as_arguments(silo):
     assert "argv" in inspect.signature(buildwikisearch.main).parameters
 
 
-def test_the_corpus_tables_are_the_ones_ingest_defines(silo):
+def test_the_corpus_tables_are_the_ones_ingest_defines(modules):
     """Shared, not copied.
 
     `libgraph`, `liboracle` and `buildwikisearch` read this corpus with no idea
     it is not Wikipedia, and that only holds while the definitions are the same
     text rather than two texts that agree today.
     """
-    _, schema, _ = silo
+    _, schema = modules
     shared = schema.load_ingest()._schema()
     assert shared in schema.script()
     for table in ("article", "fact", "edge", "entity_type"):
@@ -692,3 +742,139 @@ def test_the_answers_are_worth_more_than_a_guess(silo):
     _, department = scored["which department does X's father work in"]
     assert department.walked == department.asked
     assert department.guessed / department.asked < 0.6
+
+
+# --- version 2: lives that add up (issue #125) --------------------------------
+#
+# Each of these fails on version 1, which is the point of version 2. They read
+# the `World` rather than the database because the truth is there in full -
+# the database is checked against the world by everything above - and they
+# run at the fixture size and at the full 10,000, which costs about a second.
+
+
+@pytest.fixture(scope="session", params=[(SEED, PEOPLE), (18, 10_000)],
+                ids=["600", "10k"])
+def lives(modules, request):
+    """A version 2 world, at the fixture size and at the README's size."""
+    generate, _ = modules
+    seed, people = request.param
+    return generate.populate(Random(seed), seed, people, demography=2)
+
+
+def test_every_birth_is_inside_both_parents_fertile_years(lives):
+    """Mother 18 to 42, father 18 to 55 - version 1 had a mother of 75."""
+    people = lives.people
+    mothers = [c.born - people[c.mother].born for c in people if c.mother is not None]
+    fathers = [c.born - people[c.father].born for c in people if c.father is not None]
+    assert mothers and fathers
+    assert min(mothers) >= 18
+    assert max(mothers) <= 42
+    assert min(fathers) >= 18
+    assert max(fathers) <= 55
+
+
+def test_nobody_ever_has_two_living_spouses(lives):
+    """A second marriage follows the first spouse's death, never precedes it.
+
+    Checked through the children too: a child of the second marriage born
+    before the first spouse died would be a marriage the record dates wrongly.
+    """
+    people = lives.people
+    remarried = [p for p in people if len(p.spouses) > 1]
+    assert remarried, "no second marriages, so no half-siblings"
+    bigamous = [p.name for p in people
+                if sum(people[s].alive for s in p.spouses) > 1]
+    widowed_after = [p.name for p in remarried
+                     if any(people[s].died is None for s in p.spouses[:-1])]
+    early = [c.name for p in remarried for c in (people[i] for i in p.children)
+             if p.spouses[-1] in (c.father, c.mother)
+             and c.born <= (people[p.spouses[0]].died or 0)]
+    assert (bigamous, widowed_after, early) == ([], [], [])
+
+
+def test_spouses_are_within_ten_years_of_each_other(lives):
+    people = lives.people
+    gaps = [abs(p.born - people[s].born) for p in people for s in p.spouses]
+    assert gaps
+    assert max(gaps) <= 10
+
+
+def test_no_child_has_a_job(lives):
+    """Nobody under sixteen now, or who died before sixteen, has a trade."""
+    now = 220
+    children = [p for p in lives.people
+                if (p.died if p.died is not None else now) - p.born < 16]
+    assert children
+    employed = [p.name for p in children if p.job or p.department or p.shift]
+    assert employed == []
+
+
+def test_no_child_has_a_job_in_the_database_either(silo_v2):
+    """The writer leaves the facts and edges out rather than writing blanks,
+    so the `person` view reads NULL - which is what `cases.py` filters on."""
+    _, schema, db = silo_v2
+    assert db.execute(
+        "SELECT COUNT(*) FROM person WHERE source = ? AND occupation IS NOT NULL "
+        "AND coalesce(died, 220) - born < 16", (schema.SOURCE,)).fetchone()[0] == 0
+    assert db.execute(
+        "SELECT COUNT(*) FROM edge e JOIN person p ON p.source = e.source "
+        "AND p.name = e.subject WHERE e.source = ? "
+        "AND e.relation IN ('works_in', 'job_is', 'shift_is', 'crew_is') "
+        "AND coalesce(p.died, 220) - p.born < 16", (schema.SOURCE,)).fetchone()[0] == 0
+    assert db.execute("SELECT value FROM meta WHERE key = 'silo.demography'"
+                      ).fetchone()[0] == "2"
+
+
+def test_a_capped_title_has_at_most_its_cap_alive(lives):
+    """One Sheriff and one Judge alive, not forty-six and twenty-one."""
+    alive = [p.job for p in lives.people if p.alive]
+    assert alive.count("Sheriff") == 1
+    assert alive.count("Judge") == 1
+    assert alive.count("Quartermaster") == 1
+    assert alive.count("Deputy") <= 4
+    assert alive.count("Doctor") <= 6
+
+
+def test_the_living_workforce_is_held_to_its_quotas(lives):
+    """Judicial is the smallest department and Mechanical and Farms the largest,
+    to within the one person largest-remainder rounding allows."""
+    from collections import Counter
+
+    staff = Counter(p.department for p in lives.people if p.alive and p.department)
+    assert min(staff, key=lambda d: (staff[d], d)) == "Judicial"
+    assert staff["Mechanical"] - staff["Farms"] in (-1, 0, 1)
+    assert staff["Mechanical"] >= 6 * staff["Judicial"]
+
+
+def test_children_are_a_fifth_of_the_living(lives):
+    """Version 1 had under 4% and nobody under four; a silo that has a birth
+    lottery has a nursery."""
+    living = [p for p in lives.people if p.alive]
+    children = [p for p in living if 220 - p.born < 16]
+    infants = [p for p in living if 220 - p.born < 4]
+    assert 0.15 < len(children) / len(living) < 0.30
+    assert infants
+
+
+@pytest.mark.parametrize(("seed", "asked", "slack"), [(SEED, PEOPLE, 3), (4, 10_000, 50)])
+def test_the_total_is_within_half_a_percent_of_the_number_asked_for(
+        modules, seed, asked, slack):
+    """The lottery's room adds up to the target, and a few early years that
+    nobody is old enough to fill are all it falls short by."""
+    generate, _ = modules
+    world = generate.populate(Random(seed), seed, asked, demography=2)
+    assert asked - slack <= len(world.people) <= asked
+
+
+def test_miners_die_younger(modules):
+    """The hazard is loaded for Mining and Mechanical, and it shows."""
+    generate, _ = modules
+    world = generate.populate(Random(18), 18, 10_000, demography=2)
+    adults = [p for p in world.people if p.died is not None and p.department]
+
+    def mean_age(rows) -> float:
+        return sum(p.died - p.born for p in rows) / len(rows)
+
+    loaded = [p for p in adults if p.department in ("Mining", "Mechanical")]
+    others = [p for p in adults if p.department not in ("Mining", "Mechanical")]
+    assert mean_age(loaded) < mean_age(others) - 2
