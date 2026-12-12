@@ -277,6 +277,48 @@ def test_the_suspects_answer_at_their_own_doors(world, case):
             assert s.name in subjects
 
 
+@pytest.fixture(scope="module")
+def shared_flat_db(tmp_path_factory):
+    """The same corpus, with the two colleagues under one roof - the shape
+    of seed 15, where two Gordons share `78 600 A`."""
+    conn = _database(tmp_path_factory.mktemp("shared"))
+    flat = schema.address(FLOOR, 60, "A")
+    conn.execute("UPDATE residence SET bearing = 60 WHERE person = ?",
+                 (COLLEAGUES[1],))
+    conn.execute("UPDATE fact SET value = ? WHERE subject = ? "
+                 "AND property = 'address'", (flat, COLLEAGUES[1]))
+    conn.commit()
+    yield conn
+    conn.close()
+
+
+def test_two_suspects_behind_one_door_are_never_the_killer(shared_flat_db):
+    """A door names one household and an accusation at it one person, so a
+    flat two suspects share cannot be the accusation of either. Before this,
+    the second suspect overwrote the first on the door and a killer could
+    be left with no door at all - `World.check` refused the world."""
+    for seed in range(12):
+        case = cases.generate(shared_flat_db, seed)
+        assert {s.name for s in case.circle} >= set(COLLEAGUES)
+        assert case.killer not in COLLEAGUES, seed
+        world = cases.build_world(shared_flat_db, case)
+        door = next(d for d in world.doors if d.subject == case.killer)
+        assert cases._door_flat(world, door) == next(
+            s.flat for s in case.circle if s.name == case.killer)
+
+
+def test_seed_15_builds_and_its_killer_has_a_door_of_their_own():
+    """The shipped corpus's seed 15: Kenneth C. Gordon and Kevin P. Gordon
+    share `78 600 A`, and the case used to make Kenneth the killer and then
+    fail `World.check` because Kevin had taken the door. Needs
+    `data/silo.db`, which is not in git."""
+    if not cases.DB_PATH.exists():
+        pytest.skip(f"no database at {cases.DB_PATH}")
+    world = cases.world_for_seed(15)
+    assert world.culprit == "Dorothy Z. Gordon"
+    assert [d.subject for d in world.doors].count(world.culprit) == 1
+
+
 def test_the_walkthrough_ends_in_the_right_accusation_and_wins_on_the_device(world, case):
     assert case.walkthrough[-1].startswith("accuse ")
     assert case.deadline == cases.deadline_for(len(case.walkthrough))

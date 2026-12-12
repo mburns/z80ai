@@ -2260,10 +2260,18 @@ survivors` reads them the way a player would — a name on the duty list is
 an alibi unless the gate log breaks it, a neighbour's note is an alibi — and
 `generate` refuses a case where two survive. Then `libplan` finds a
 walkthrough on the whole-silo world, so every clue is reachable before the
-accusation, and the deadline is set from it. Over a hundred seeds none was
-refused, the circle averages five, and **the spouse did it 5% of the time**
+accusation, and the deadline is set from it. Over a hundred seeds none is
+refused, the circle averages five, and **the spouse did it 3% of the time**
 — which is the baseline the genre is measured against, and the number that
 would make this a generator of one story if it were fifty.
+
+That "none refused" used to be counted by `generate` alone, and four of the
+hundred - seeds 15, 21, 39 and 40 - then failed `World.check` when the world
+was built: two suspects under one roof, a door that can name one of them,
+and a killer left without a door. A flat two suspects share is now one the
+killer is never drawn from, because an accusation at that door could not
+say which of them was meant. Twelve seeds draw a different killer for it,
+seed 7 is not one of them, and the spouse's share fell from 5% to 3%.
 
 **And it is on the card.** `buildcard.py --case 7` writes `CASE7.bin`, the
 oracle binary carrying the whole silo and the case over `SILO.*` — 412 KB,

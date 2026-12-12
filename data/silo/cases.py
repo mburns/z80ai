@@ -277,10 +277,14 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
         circle = _circle(db, rng, name, department, shift)
         if len(circle) < MIN_CIRCLE:
             continue
-        housed = [s for s in circle if s.flat is not None]
+        # Accused at their own door, so the door has to mean them: a flat
+        # two suspects share names one of them, and an accusation at it
+        # could not say which was meant.
+        housed = [s for s in circle if s.flat is not None
+                  and _door_names(circle).get(s.flat) == s.name]
         if not housed:
             continue
-        killer = rng.choice(housed)          # accused at their own door
+        killer = rng.choice(housed)
         floor = int(address.split()[0])
         case = Case(seed=seed, victim=name, victim_flat=address,
                     victim_floor=floor, department=department, shift=shift,
@@ -292,6 +296,21 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
                          f"standing; a case needs one")
         return case
     raise Unfair(f"no death this year has a circle of {MIN_CIRCLE}")
+
+
+def _door_names(circle: list[Suspect]) -> dict[str, str | None]:
+    """Flat -> the one suspect its door names, or None where several
+    suspects share it. A household is one door and one subject on it, so
+    two suspects under one roof - housemates, two Gordons at `78 600 A` -
+    leave a door that cannot be the accusation of either: the generator
+    does not make either of them the killer, and the door keeps the
+    household's own first-named tenant rather than naming one at random.
+    """
+    names: dict[str, str | None] = {}
+    for s in circle:
+        if s.flat is not None:
+            names[s.flat] = None if s.flat in names else s.name
+    return names
 
 
 def _write_clues(rng: Random, case: Case) -> None:
@@ -362,12 +381,13 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
     world = buildworld.build(db, buildworld.ALL, seeded=False)
     rooms = {room.name: i for i, room in enumerate(world.rooms)}
 
-    # Every suspect answers at their own door, so that the door is who is
-    # accused - the first-named tenant otherwise.
-    subjects = {s.flat: s.name for s in case.circle if s.flat is not None}
+    # Every suspect alone behind a door answers at it, so that the door is
+    # who is accused - the first-named tenant otherwise, which is also what
+    # a door two suspects share keeps (see `_door_names`).
+    subjects = _door_names(case.circle)
     for door in world.doors:
         title = _door_flat(world, door)
-        if title in subjects:
+        if title is not None and subjects.get(title) is not None:
             door.subject = subjects[title]
 
     # The goal is met in order, so the clues go into it by how far down the

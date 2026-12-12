@@ -25,7 +25,7 @@ the case otherwise; `libplan` finds the walkthrough; `buildcard.py --case 7`
 puts the whole silo and the case on the shipped card as `CASE7.bin`, 412 KB,
 and plays it. `tests/transcripts/case7.txt` pins every word of it.
 
-    100 seeds, none refused, circle 4.9, the spouse guilty 5% of the time
+    100 seeds built, none refused, circle 4.9, the spouse guilty 3% of the time
     132 commands, 401,577 instructions, 1,982 card bytes, won
     187 rooms, 2,088 doors, 99 bytes of overlay
 
@@ -99,7 +99,7 @@ work measured against the same uniqueness proof.
       duty list with one lie and the gate log that breaks it, documents
       placed down the stair, and a proof - the clues leave one suspect
       standing, and the planner reaches every clue and the accusation. A
-      hundred seeds, none refused, the spouse guilty 5% of the time.
+      hundred seeds, none refused, the spouse guilty 3% of the time.
       [#112](../../issues/112)
 - [x] **The case on the card** - `buildcard.py --case 7` builds `CASE7.bin`
       over the shipped card and plays its own walkthrough; `tests/transcripts/
