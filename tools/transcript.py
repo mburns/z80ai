@@ -93,15 +93,21 @@ def load_world(spec: str) -> libworld.World:
     `cases:world_for_seed:7` names a generated case: a third part is an
     integer argument. That world comes out of `data/silo.db`, which is not
     in git, so on a machine without it the maker raises `FileNotFoundError`
-    and `tests/test_transcript.py` skips rather than fails.
+    and `tests/test_transcript.py` skips rather than fails. A fourth part,
+    `cases:world_for_seed:7:/tmp/other.db`, is a path handed on after the
+    integer - the database `tools/detective.py` played from, when it was not
+    the shipped one.
     """
     module, _, rest = spec.partition(":")
     function, _, argument = rest.partition(":")
+    number, _, path = argument.partition(":")
     if not function:
         raise ValueError(f"{spec!r} is not module:function")
     maker: Callable[..., libworld.World] = getattr(
         importlib.import_module(module), function)
-    return maker(int(argument)) if argument else maker()
+    if path:
+        return maker(int(number), Path(path))
+    return maker(int(number)) if number else maker()
 
 
 def commands(text: str) -> list[str]:

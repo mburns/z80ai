@@ -46,12 +46,23 @@ game so far goes to the model as a conversation with prompt caching on it, so
 a turn pays full price for one screen and a cache read for the rest.
 
 A run ends at `ACCUSE`, at the deadline, at `--max-turns`, or at `quit`. Each
-seed writes a **review file** to `data/silo/detective/`: the verdict, turns
-against the walkthrough, who was accused and who did it, tokens and dollars,
-and every command the parser refused with what it said — the next dozen
-wordings, from a stranger, which is #109's other half. Then the transcript,
-ending in `quit`, so `tools/transcript.py` can replay it. Commit the review
-files, not the API calls.
+seed writes two files to `data/silo/detective/`. The **review file** is the
+one to read: the verdict, turns against the walkthrough, who was accused and
+who did it, tokens and dollars, and every command the parser refused with
+what it said — the next dozen wordings, from a stranger, which is #109's
+other half — then the transcript. Beside it, `seedN-MODEL.transcript.txt` is the same
+session under nothing but its `# world:` line, ending in `quit`:
+`tools/transcript.py` replays that one, and its `--update` could not take a
+review's header with it. Commit the files, not the API calls.
+
+What the model types reaches the game as ASCII — curly quotes and dashes as
+their keyboard selves, anything else dropped — because a code point past 255
+is an `IndexError` in the emulator, not a word the parser refuses. A seed
+whose run fails anyway — a crash, a hang, an API error left after the SDK's
+retries — is recorded as `error` or `hang`, counted on its own line and kept
+out of the solve rate's denominator. Missing or refused credentials, and a
+`--model` that does not exist, stop the sweep: every seed would fail the
+same way. The summary is written either way.
 
 Every seed also reports three baselines that need no key, paired over the same
 seeds, with a 95% Wilson interval on each rate. Seeds 1 to 20, 2026-12-11:

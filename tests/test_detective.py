@@ -5,12 +5,17 @@ and these tests play a scripted one through the real emulator on the hand-
 built corpus `test_cases.py` makes. What is held: `libplan`'s walkthrough
 wins through the harness - so a model that loses, lost - a wrong accusation
 says who was named, the deadline and the turn cap end a run, the parser's
-refusals are collected, the review file is a transcript `tools/transcript.py`
-can read back, and the manual names no verb the parser does not know.
+refusals are collected, the transcript file is one `tools/transcript.py`
+replays unchanged, and the manual names no verb the parser does not know.
+
+And the ways a sweep could die or lie: a curly apostrophe reaching the
+emulator, an API error counted as a failed solve, a crash in one seed taking
+the rest with it, a hang called a quit, a refusal's cost going unbilled.
 """
 
 from __future__ import annotations
 
+import sqlite3
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,8 +33,15 @@ from test_cases import _database
 
 
 @pytest.fixture(scope="module")
-def db(tmp_path_factory):
-    conn = _database(tmp_path_factory.mktemp("detective"))
+def db_path(tmp_path_factory):
+    where = tmp_path_factory.mktemp("detective")
+    _database(where).close()
+    return where / "silo.db"
+
+
+@pytest.fixture(scope="module")
+def db(db_path):
+    conn = sqlite3.connect(db_path)
     yield conn
     conn.close()
 
@@ -131,34 +143,118 @@ def test_the_system_prompt_gives_away_nothing_from_the_case_sheet(case):
     assert "84" not in detective.SYSTEM
 
 
-def test_the_review_file_is_a_transcript_that_ends_the_game(world, case):
+def test_the_review_file_leads_with_the_verdict_and_the_refusals(world, case):
     run = _play(world, ["dance", *case.walkthrough])
 
     text = detective.review(run, "scripted")
 
-    assert transcript.header(text)["world"] == "cases:world_for_seed:3"
-    assert transcript.commands(text) == ["dance", *case.walkthrough, "quit"]
-    assert "# verdict: solved" in text
-    assert "#   dance" in text
+    assert text.startswith("# detective: seed 3, scripted\n# verdict: solved\n")
     assert "# unmatched (1)" in text
+    assert "#   dance" in text
+
+
+def test_the_transcript_file_replays_unchanged_through_transcript_py(
+        world, case, db_path, tmp_path):
+    spec = detective.world_spec(3, db_path)
+    run = detective.play(world, detective.Scripted(["dance", *case.walkthrough]),
+                         seed=3, walkthrough=28, max_turns=200, spec=spec)
+
+    _, replayable = detective.write(run, "scripted", tmp_path)
+    was, now = transcript.replay(replayable)
+
+    assert was == now, transcript.diff(replayable, was, now)
+    assert transcript.header(was)["world"] == f"cases:world_for_seed:3:{db_path}"
+
+
+def test_the_shipped_database_is_not_named_in_the_world_spec():
+    assert detective.world_spec(7) == "cases:world_for_seed:7"
+
+
+# --- what a model types, and what reaches the emulator -----------------------------
+
+
+#: Spelled as code points, because the characters are the point and ruff
+#: rightly flags them as ambiguous in source.
+CURLY_APOSTROPHE, E_ACUTE, NBSP = chr(0x2019), chr(0x00E9), chr(0x00A0)
+CURLY_OPEN, CURLY_CLOSE, EM_DASH = chr(0x201C), chr(0x201D), chr(0x2014)
+
+
+def test_curly_quotes_and_accents_reach_the_game_as_ascii(world):
+    run = _play(world, [f"read ortiz{CURLY_APOSTROPHE}s note", f"knock 1200{E_ACUTE}",
+                        f"x {CURLY_OPEN}notice{CURLY_CLOSE} {EM_DASH} now"],
+                max_turns=3)
+
+    assert run.verdict == "turn cap"
+    assert run.commands == ["read ortiz's note", "knock 1200", 'x "notice" - now']
+
+
+def test_a_reply_is_cut_to_ascii_on_its_first_line():
+    assert (detective.parse_command(f"read Ortiz{CURLY_APOSTROPHE}s note")
+            == "read Ortiz's note")
+    assert detective.parse_command(f"knock Jos{E_ACUTE}{NBSP}Ruiz") == "knock Jos Ruiz"
+
+
+def test_an_empty_reply_is_typed_and_recorded_as_look(world):
+    run = _play(world, [""], max_turns=1)
+
+    assert run.commands == ["look"]
+    assert "\n> look\n" in run.transcript
+
+
+def test_a_player_that_crashes_is_that_seeds_error_not_the_sweeps(world):
+    class Crashing:
+        def move(self, system, exchanges, latest):
+            raise IndexError("string index out of range")
+
+    run = detective.play(world, Crashing(), seed=3, walkthrough=28, max_turns=10)
+
+    assert run.verdict == "error"
+    assert run.note == "IndexError: string index out of range"
+
+
+def test_a_game_that_runs_out_of_cycles_is_a_hang_not_a_quit(world, monkeypatch):
+    monkeypatch.setattr(detective, "TURN_CYCLES", 1_000)
+
+    run = _play(world, ["look"])
+
+    assert run.verdict == "hang"
+    assert "cycle budget exhausted" in run.note
 
 
 # --- the model, behind a fake client ----------------------------------------------
 
 
+class FakeAPIError(Exception):
+    """What the SDK's `APIError` is to these tests; the subclasses carry the
+    SDK's class names, which is what `Claude` reads."""
+
+
+class AuthenticationError(FakeAPIError): ...
+class PermissionDeniedError(FakeAPIError): ...
+class NotFoundError(FakeAPIError): ...
+class RateLimitError(FakeAPIError): ...
+class OverloadedError(FakeAPIError): ...
+class InternalServerError(FakeAPIError): ...
+class APIConnectionError(FakeAPIError): ...
+
+
 class FakeClient:
     """Stands in for `anthropic.Anthropic`: records each request and answers
-    with a fixed command and fixed usage."""
+    with a fixed command and fixed usage, or raises what it was given."""
 
-    def __init__(self, text):
+    def __init__(self, text, raises=None, stop_reason="end_turn"):
         self.requests = []
         self.messages = self
         self.text = text
+        self.raises = raises
+        self.stop_reason = stop_reason
 
     def create(self, **request):
         self.requests.append(request)
+        if self.raises is not None:
+            raise self.raises
         return SimpleNamespace(
-            stop_reason="end_turn",
+            stop_reason=self.stop_reason,
             content=[SimpleNamespace(type="text", text=self.text)],
             usage=SimpleNamespace(input_tokens=1_000_000, output_tokens=1_000_000,
                                   cache_read_input_tokens=None,
@@ -180,6 +276,55 @@ def test_the_model_sees_the_game_as_a_conversation_with_the_cache_on_it():
         {"role": "assistant", "content": "east"},
         {"role": "user", "content": "screen two"},
     ]
+
+
+def _claude(client):
+    return detective.Claude("claude-haiku-5-5", client=client,
+                            errors=(FakeAPIError,))
+
+
+@pytest.mark.parametrize("error", [AuthenticationError, PermissionDeniedError,
+                                   NotFoundError])
+def test_an_error_every_seed_would_hit_stops_the_sweep(world, error):
+    player = _claude(FakeClient("", raises=error("no")))
+
+    with pytest.raises(SystemExit, match=error.__name__):
+        detective.play(world, player, seed=3, walkthrough=28, max_turns=5)
+
+
+@pytest.mark.parametrize("error", [RateLimitError, OverloadedError,
+                                   InternalServerError, APIConnectionError])
+def test_a_transient_error_after_retries_is_that_seeds_error(world, error):
+    player = _claude(FakeClient("", raises=error("try later")))
+
+    run = detective.play(world, player, seed=3, walkthrough=28, max_turns=5)
+
+    assert run.verdict == "error"
+    assert run.note == f"{error.__name__}: try later"
+
+
+def test_a_refusal_is_billed_to_the_run(world):
+    player = _claude(FakeClient("", stop_reason="refusal"))
+
+    run = detective.play(world, player, seed=3, walkthrough=28, max_turns=5)
+
+    assert run.verdict == "error"
+    assert run.usage.output == 1_000_000
+    assert run.usage.cost == pytest.approx(5 * (0.10 + 0.50))   # a 1M-token prompt
+
+
+def test_errors_are_left_out_of_the_solve_rate_and_counted_apart():
+    def row(seed, verdict):
+        run = detective.Run(seed, verdict, ["look"], "", 28, "Dana P. Ortiz")
+        return detective.Row(seed, 6, "neighbour", 28, random_hit=False,
+                             spouse_hit=False, model=run)
+    rows = [row(1, "solved"), row(2, "wrong accusation"), row(3, "error"),
+            row(4, "hang")]
+
+    table = detective.summary(rows, model="claude-haiku-5-5")
+
+    assert "| claude-haiku-5-5 | 1/2 | 50% |" in table
+    assert "2 seed(s) not counted, an error or a hang: 3, 4." in table
 
 
 def test_haiku_costs_its_listed_price_and_five_times_it_over_100k():

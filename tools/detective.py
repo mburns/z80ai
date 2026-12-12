@@ -25,12 +25,20 @@ so a turn pays full price for one screen rather than for the whole game.
 
 ## What a run writes
 
-A **review file** per seed, in the shape `wordings.py` writes: a block of `#`
-lines a person reads first - the verdict, turns against `libplan`'s
-walkthrough, who was accused and who did it, tokens and cost, and **every
-command the parser refused** with what it said - and then the transcript
-itself. The transcript ends in `quit` and its header names the world, so the
-file is one `tools/transcript.py` can replay.
+Two files per seed. The **review file**, in the shape `wordings.py` writes: a
+block of `#` lines a person reads first - the verdict, turns against
+`libplan`'s walkthrough, who was accused and who did it, tokens and cost, and
+**every command the parser refused** with what it said - and then the
+transcript, to read. Beside it, the **transcript file**: the same session
+with only the `# world:` header, ending in `quit`, which is what
+`tools/transcript.py` replays and what its `--update` rewrites. The review
+cannot be both, because `--update` would write over its header.
+
+A seed whose run fails - the API, the emulator, anything - is recorded as
+`error` and the sweep goes on; errors are counted beside the solve rate and
+kept out of its denominator, because a case the model never finished is not
+a case it failed. Credentials that are missing or refused, and a model that
+does not exist, stop the sweep instead: every seed would fail the same way.
 
 Refused commands are the other half of #109: the next dozen wordings, from a
 stranger. A wrong accusation is the third number - the red herring that
@@ -68,7 +76,7 @@ import random
 import re
 import sqlite3
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -83,6 +91,7 @@ import buildif
 import libworld
 import transcript
 from libhost import AgonHost
+from libz80emu import Z80Error
 
 #: The cheap one, so a sweep of a hundred seeds is routine.
 DEFAULT_MODEL = "claude-haiku-5-5"
@@ -152,9 +161,29 @@ REFUSALS = tuple(buildif.MESSAGES[key].rstrip("'") for key in (
     "MSGVERB", "MSGNOUN", "MSGWHAT", "MSGNOONE", "MSGNODOOR",
     "MSGACCUSEWHO", "MSGKNOCKWHAT"))
 
-#: How a run ended.
-SOLVED, WRONG, DEADLINE, CAPPED, QUIT, ERROR = (
-    "solved", "wrong accusation", "deadline", "turn cap", "quit", "error")
+#: How a run ended. `error` and `hang` are the harness's failures rather than
+#: the player's, and are kept out of a solve rate's denominator.
+SOLVED, WRONG, DEADLINE, CAPPED, QUIT, ERROR, HANG = (
+    "solved", "wrong accusation", "deadline", "turn cap", "quit", "error",
+    "hang")
+FAILED = (ERROR, HANG)
+
+#: SDK errors that would fail every seed the same way, so they end the sweep.
+#: Matched by class name so the tests can raise them without the SDK.
+FATAL_ERRORS = frozenset({"AuthenticationError", "PermissionDeniedError",
+                          "NotFoundError"})
+
+#: Typography a model writes and the keyboard does not. Anything else outside
+#: ASCII is dropped: `READ_INPUT` takes a byte, and a code point past 255
+#: is an IndexError in the emulator rather than a word the parser refuses.
+#: Code points rather than the characters, which ruff rightly calls ambiguous.
+ASCII: dict[int, str] = {
+    **dict.fromkeys((0x2018, 0x2019, 0x201A, 0x201B), "'"),       # curly single
+    **dict.fromkeys((0x201C, 0x201D, 0x201E), '"'),               # curly double
+    **dict.fromkeys(range(0x2010, 0x2016), "-"), 0x2212: "-",     # dashes, minus
+    **dict.fromkeys((0x00A0, 0x2007, 0x2009, 0x202F), " "),       # odd spaces
+    0x2026: "...",                                                # ellipsis
+}
 
 #: A turn is a few thousand instructions; this is room for a thousand of
 #: them and still a bound, so a hang is a failure rather than a wait.
@@ -199,7 +228,12 @@ class Reply:
 
 
 class PlayerError(RuntimeError):
-    """The player could not produce a command - an API error, a refusal."""
+    """The player could not produce a command - an API error, a refusal.
+    `usage` is what the attempt cost anyway: a refusal is billed."""
+
+    def __init__(self, message: str, usage: Usage | None = None) -> None:
+        super().__init__(message)
+        self.usage = usage or Usage()
 
 
 class Player(Protocol):
@@ -226,9 +260,16 @@ class Scripted:
         return Reply(self.commands[turn] if turn < len(self.commands) else "quit")
 
 
+def to_ascii(text: str) -> str:
+    """What a keyboard could have typed: curly quotes, dashes and odd spaces
+    as their ASCII selves, and anything else outside ASCII dropped."""
+    return text.translate(ASCII).encode("ascii", "ignore").decode("ascii")
+
+
 def parse_command(text: str) -> str:
-    """The first line of a reply, with what models add anyway taken off."""
-    for raw in text.splitlines():
+    """The first line of a reply, in ASCII, with what models add anyway
+    taken off."""
+    for raw in to_ascii(text).splitlines():
         line = raw.strip().strip("`\"'").strip()
         line = re.sub(r"^>\s*", "", line)
         if line:
@@ -245,10 +286,11 @@ class Claude:
     `client` is for tests; left out, the SDK is imported here and only here,
     which keeps it out of `requirements-dev.txt` and out of CI."""
 
-    def __init__(self, model: str, client: Any = None,
-                 max_tokens: int = 64) -> None:
-        #: What the client raises that ends a run rather than the sweep.
-        self.errors: tuple[type[Exception], ...] = ()
+    def __init__(self, model: str, client: Any = None, max_tokens: int = 64,
+                 errors: tuple[type[Exception], ...] = ()) -> None:
+        #: What the client raises: the SDK's `APIError`, or a test's stand-in.
+        #: One named in `FATAL_ERRORS` ends the sweep; any other, the seed.
+        self.errors = errors
         if client is None:
             try:
                 import anthropic
@@ -266,13 +308,21 @@ class Claude:
         messages: list[dict[str, str]] = []
         for screen, command in exchanges:
             messages.append({"role": "user", "content": screen})
-            messages.append({"role": "assistant", "content": command or "look"})
+            messages.append({"role": "assistant", "content": command})
         messages.append({"role": "user", "content": latest})
         try:
             message = self.client.messages.create(
                 model=self.model, max_tokens=self.max_tokens, system=system,
                 messages=messages, cache_control={"type": "ephemeral"})
         except self.errors as e:
+            # The SDK has already retried rate limits, overloads, 5xx and
+            # dropped connections; what reaches here is the seed's error -
+            # unless no seed could succeed, which ends the sweep loudly.
+            names = {c.__name__ for c in type(e).__mro__}
+            if names & FATAL_ERRORS:
+                raise SystemExit(f"{type(e).__name__} from the API, which every "
+                                 f"seed would hit (is --model {self.model} "
+                                 f"right?): {e}") from e
             raise PlayerError(f"{type(e).__name__}: {e}") from e
         except TypeError as e:
             # The SDK's word for "no key and no profile", raised at the first
@@ -289,7 +339,7 @@ class Claude:
         if self.price is not None:
             usage.cost = cost(self.price, usage)
         if message.stop_reason == "refusal":
-            raise PlayerError("the model refused")
+            raise PlayerError("the model refused", usage)
         text = "".join(b.text for b in message.content if b.type == "text")
         return Reply(parse_command(text), usage)
 
@@ -307,8 +357,26 @@ class Game:
     def __init__(self, world: libworld.World) -> None:
         self.builder = buildif.build(world)
         self.host = AgonHost(stdin=[], files={})
-        self.host.run(self.builder.build(), max_cycles=TURN_CYCLES)
-        self.ended = not self.host.finished
+        self.ended = False
+        #: Why the game stopped without being quit, if it did.
+        self.hung = ""
+        self._run(lambda: self.host.run(self.builder.build(),
+                                        max_cycles=TURN_CYCLES))
+
+    def _run(self, go: Callable[[], object]) -> None:
+        """Run until the game asks for a line. Anything else is the end:
+        `Goodbye.` is a quit, and the rest - a halt nobody asked for, or a
+        turn that spent `TURN_CYCLES` - is a hang, not a player's choice."""
+        try:
+            go()
+        except Z80Error as e:
+            self.ended, self.hung = True, str(e)
+            return
+        if self.host.finished:
+            return
+        self.ended = True
+        if not self.screen().rstrip().endswith(buildif.MESSAGES["MSGBYE"]):
+            self.hung = "the game halted without asking for a line"
 
     def screen(self, start: int = 0) -> str:
         return "".join(self.host.output[start:]).replace("\r\n", "\n")
@@ -325,8 +393,7 @@ class Game:
         self.host.stdin.append(command)
         self.host.finished = False
         self.host.cpu.halted = False
-        self.host.cpu.run(max_cycles=TURN_CYCLES)
-        self.ended = not self.host.finished
+        self._run(lambda: self.host.cpu.run(max_cycles=TURN_CYCLES))
         return self.screen(start)
 
 
@@ -354,13 +421,11 @@ def refusal(screen: str) -> str | None:
 
 
 def accused(world: libworld.World, room: int, command: str) -> str:
-    """Who an `accuse` named: a person by name, or the household on a door
-    in the room it was typed in. The word itself if neither."""
+    """Who an `accuse` named: the household on a door in the room it was
+    typed in, which is the only accusation a case world has. The word
+    itself if no door there has it."""
     words = command.split()
     word = words[1].lower() if len(words) > 1 else ""
-    for person in world.people:
-        if person.name.split()[0].lower() == word:
-            return person.name
     for door in world.doors:
         if door.room == room and door.name.lower() == word and door.subject:
             return door.subject
@@ -386,55 +451,81 @@ class Run:
     note: str = ""
 
 
+def world_spec(seed: int, db_path: Path = cases.DB_PATH) -> str:
+    """The `# world:` line `tools/transcript.py` loads the case from. The
+    database is named only when it is not the shipped one, so a review file
+    committed from the default sweep does not carry one machine's path."""
+    spec = f"cases:world_for_seed:{seed}"
+    return spec if db_path == cases.DB_PATH else f"{spec}:{db_path}"
+
+
 def play(world: libworld.World, player: Player, *, seed: int,
-         walkthrough: int, max_turns: int) -> Run:
+         walkthrough: int, max_turns: int, spec: str | None = None) -> Run:
     """Play until an accusation, the deadline, the turn cap, or a quit.
 
-    Whatever ended it, the transcript ends with `quit` typed into the game,
-    so it is one `tools/transcript.py` can replay."""
+    Never raises for the seed's sake: a player that cannot answer, an
+    emulator that throws or a game that hangs is this run's `error` or
+    `hang`, and the sweep goes on. Whatever ended it, the transcript ends
+    with `quit` typed into the game if the game was still listening."""
     assert world.culprit is not None, "a case has a culprit"
-    assert world.win_text and world.lose_text, "and says when it is over"
-    game = Game(world)
+    run = Run(seed, CAPPED, [], "", walkthrough, world.culprit)
+    game: Game | None = None
+    try:
+        game = Game(world)
+        _turns(game, world, player, run, max_turns)
+        if not game.ended:
+            game.send("quit")
+    except Exception as e:
+        run.verdict, run.note = ERROR, f"{type(e).__name__}: {e}"
+    if game is not None:
+        if game.hung and run.verdict not in FAILED:
+            run.verdict, run.note = HANG, game.hung
+        header = f"# {transcript.WORLD_KEY}: {spec or world_spec(seed)}\n"
+        run.transcript = header + game.screen()
+    return run
+
+
+def _turns(game: Game, world: libworld.World, player: Player, run: Run,
+           max_turns: int) -> None:
+    assert world.win_text and world.lose_text, "a case says when it is over"
     win, lose = _flat(world.win_text), _flat(world.lose_text)
     closing = closing_message(world)
-    run = Run(seed, CAPPED, [], "", walkthrough, world.culprit)
     exchanges: list[tuple[str, str]] = []
     latest = game.screen()
     while len(run.commands) < max_turns and not game.ended:
         try:
             reply = player.move(SYSTEM, exchanges, latest)
         except PlayerError as why:
+            run.usage = run.usage + why.usage
             run.verdict, run.note = ERROR, str(why)
-            break
+            return
         run.usage = run.usage + reply.usage
+        # What is typed is what is recorded: ASCII, and LOOK for nothing,
+        # since an empty line is a turn and the API refuses an empty reply.
+        command = to_ascii(reply.command).strip() or "look"
         room = game.here()
-        screen = game.send(reply.command)
-        run.commands.append(reply.command)
-        exchanges.append((latest, reply.command))
+        screen = game.send(command)
+        run.commands.append(command)
+        exchanges.append((latest, command))
         latest = screen
         miss = refusal(screen)
         if miss is not None:
-            run.unmatched.append((reply.command, miss))
+            run.unmatched.append((command, miss))
         said = _flat(screen)
         if win in said or lose in said:
             run.verdict = SOLVED if win in said else WRONG
-            run.accused = accused(world, room, reply.command)
-            break
+            run.accused = accused(world, room, command)
+            return
         if closing is not None and _flat(closing) in said:
             run.verdict = DEADLINE
-            break
+            return
         if game.ended:
             run.verdict = QUIT
-    if not game.ended:
-        game.send("quit")
-    spec = f"cases:world_for_seed:{seed}"
-    run.transcript = f"# {transcript.WORLD_KEY}: {spec}\n{game.screen()}"
-    return run
 
 
 def review(run: Run, model: str) -> str:
     """The file a person reads: the verdict and the refusals first, as `#`
-    lines, then the transcript, which `tools/transcript.py` can replay."""
+    lines, then the transcript to read. `replayable` is the one to replay."""
     ratio = (f" ({len(run.commands) / run.walkthrough:.2f}x)"
              if run.walkthrough else "")
     u = run.usage
@@ -451,6 +542,17 @@ def review(run: Run, model: str) -> str:
              *(f"#   {typed:<32} {said}" for typed, said in run.unmatched),
              "#"]
     return "\n".join(lines) + "\n" + run.transcript
+
+
+def write(run: Run, model: str, out: Path) -> tuple[Path, Path]:
+    """`seedN-model.txt` to read and `seedN-model.transcript.txt` beside it,
+    which is the session alone under its `# world:` line - what
+    `tools/transcript.py` replays, and what its `--update` may rewrite."""
+    stem = f"seed{run.seed}-{model}"
+    readable, replayable = out / f"{stem}.txt", out / f"{stem}.transcript.txt"
+    readable.write_text(review(run, model))
+    replayable.write_text(run.transcript)
+    return readable, replayable
 
 
 # --- baselines and the table --------------------------------------------------
@@ -527,20 +629,27 @@ def summary(rows: list[Row], model: str | None) -> str:
     if made:
         expected = sum(1 / r.circle for r in made) / n
         out.append(f"| random, expected | - | {expected:.0%} | 1 / circle size |")
-    played = [r.model for r in made if r.model is not None]
-    if model and played:
+    ran = [r.model for r in made if r.model is not None]
+    # A seed the harness failed on is not one the model failed: it is left
+    # out of the denominator and counted on its own line.
+    played = [m for m in ran if m.verdict not in FAILED]
+    failed = [m for m in ran if m.verdict in FAILED]
+    if model and ran:
         solved = [m for m in played if m.verdict == SOLVED]
         out.append(_rate(model, len(solved), len(played)))
-        total = sum((m.usage for m in played), Usage())
+        total = sum((m.usage for m in ran), Usage())
         out.append("")
+        if failed:
+            out.append(f"{len(failed)} seed(s) not counted, an error or a hang: "
+                       + ", ".join(str(m.seed) for m in failed) + ".")
         if solved:
             ratio = sum(len(m.commands) / m.walkthrough for m in solved) / len(solved)
             out.append(f"Solved cases took {ratio:.2f}x the walkthrough's turns.")
-        out.append(f"{sum(len(m.unmatched) for m in played)} unmatched commands; "
+        out.append(f"{sum(len(m.unmatched) for m in ran)} unmatched commands; "
                    f"{total.input + total.cache_read + total.cache_write:,} "
                    f"input and {total.output:,} output tokens; "
                    f"${total.cost:.4f} in all, "
-                   f"${total.cost / len(played):.4f} a case.")
+                   f"${total.cost / len(ran):.4f} a case.")
     return "\n".join(out)
 
 
@@ -554,8 +663,9 @@ def parse_seeds(text: str) -> list[int]:
 
 
 def one_seed(db: sqlite3.Connection, seed: int, player: Player | None,
-             max_turns: int) -> Row:
-    """Build the case, run the baselines and the script, then the player."""
+             max_turns: int, db_path: Path = cases.DB_PATH) -> Row:
+    """Build the case, run the baselines and the script, then the player.
+    `db_path` is what `db` was opened from, for the transcript's header."""
     try:
         case = cases.generate(db, seed)
         world = cases.build_world(db, case)
@@ -568,12 +678,14 @@ def one_seed(db: sqlite3.Connection, seed: int, player: Player | None,
     row = Row(seed, len(case.circle), killer.how, len(case.walkthrough),
               guess_random(case), guess_spouse(case))
     budget = max_turns or case.deadline + 1
+    spec = world_spec(seed, db_path)
     row.script = play(world, Scripted(case.walkthrough), seed=seed,
                       walkthrough=len(case.walkthrough),
-                      max_turns=len(case.walkthrough))
+                      max_turns=len(case.walkthrough), spec=spec)
     if player is not None:
         row.model = play(world, player, seed=seed,
-                         walkthrough=len(case.walkthrough), max_turns=budget)
+                         walkthrough=len(case.walkthrough), max_turns=budget,
+                         spec=spec)
     return row
 
 
@@ -604,26 +716,32 @@ def main() -> int:
         args.out.mkdir(parents=True, exist_ok=True)
 
     db = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
-    rows = []
+    rows: list[Row] = []
     try:
         for seed in parse_seeds(args.seeds):
-            row = one_seed(db, seed, player, args.max_turns)
+            try:
+                row = one_seed(db, seed, player, args.max_turns, args.db)
+            except Exception as e:
+                # `play` keeps a run's failure to itself; this is the case
+                # build or a baseline failing, which is still one seed.
+                row = Row(seed, 0, "", 0, random_hit=False, spouse_hit=False,
+                          refused=f"error: {type(e).__name__}: {e}")
             rows.append(row)
             if row.model is not None and model:
-                path = args.out / f"seed{seed}-{model}.txt"
-                path.write_text(review(row.model, model))
+                readable, _ = write(row.model, model, args.out)
                 print(f"seed {seed}: {row.model.verdict} in "
-                      f"{len(row.model.commands)} -> {path}", file=sys.stderr)
+                      f"{len(row.model.commands)} -> {readable}", file=sys.stderr)
             else:
                 print(f"seed {seed}: {row.refused or 'baselines'}",
                       file=sys.stderr)
     finally:
+        # Whatever stopped the sweep - a fatal API error, ^C - the seeds
+        # already played are paid for, so their table is written.
         db.close()
-
-    table = summary(rows, model)
-    print(table)
-    if model:
-        (args.out / f"summary-{model}.md").write_text(table + "\n")
+        table = summary(rows, model)
+        print(table)
+        if model:
+            (args.out / f"summary-{model}.md").write_text(table + "\n")
     return 0
 
 
