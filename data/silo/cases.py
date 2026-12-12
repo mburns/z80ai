@@ -448,6 +448,13 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
             if len(held) < MIN_MOTIVES or len(held) == len(circle):
                 continue
             housed = [s for s in housed if s.motive]
+            # Every name in the file must be one the killer could be. A
+            # motive-holder sharing a door was never the killer, and a live
+            # grudge is rarer among them (2 of 24 against 53 of 225), so
+            # naming them made the live holders the likelier killers: 32
+            # cases against 24.3 by chance, over 100 seeds.
+            if len(housed) < len(held):
+                continue
         if not housed:
             continue
         killer = rng.choice(housed)

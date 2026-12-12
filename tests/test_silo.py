@@ -1859,6 +1859,10 @@ def test_v3_a_case_has_two_motives_and_somebody_without_one(v3_cases):
         assert killer.motive
         assert sum(s.motive is not None for s in case.circle) >= cases.MIN_MOTIVES
         assert any(s.motive is None for s in case.circle)
+        # Anybody the file names could have been the killer: housed, and
+        # alone behind their door.
+        doors = cases._door_names(case.circle)
+        assert all(s.flat and doors[s.flat] == s.name for s in case.circle if s.motive)
         assert case.survivors() == {case.killer}
 
 
