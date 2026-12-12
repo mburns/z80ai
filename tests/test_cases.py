@@ -221,6 +221,33 @@ def test_a_case_the_clues_do_not_settle_is_refused(db, monkeypatch):
         cases.generate(db, seed=3)
 
 
+def test_a_child_in_the_household_is_never_a_suspect(tmp_path):
+    """Under `--demography 2` a child has no trade, and the circle takes only
+    those who have one. Before that, eight of 100 cases at seed 18 accused a
+    neighbour's or the victim's own child."""
+    conn = _database(tmp_path)
+    child = "Jo V. Moore"
+    for prop, value, num in (("born", "214", 214), ("sex", "man", None),
+                             ("address", schema.address(FLOOR, 0, "A"), None)):
+        conn.execute("INSERT INTO fact (source, subject, property, ordinal, value, "
+                     "kind, num) VALUES (?, ?, ?, 0, ?, ?, ?)",
+                     (SOURCE, child, prop, value,
+                      "number" if num is not None else "text", num))
+    conn.execute("INSERT INTO residence (source, person, floor, bearing, ring, "
+                 "since, until) VALUES (?, ?, ?, 0, 'A', 214, NULL)",
+                 (SOURCE, child, FLOOR))
+    conn.commit()
+
+    housemates = {r for (r,) in conn.execute(
+        "SELECT housemate FROM housemate WHERE source = ? AND person = ?",
+        (SOURCE, VICTIM))}
+    case = cases.generate(conn, seed=3)
+
+    assert child in housemates, "the view must see the child for this to test anything"
+    assert child not in {s.name for s in case.circle}
+    conn.close()
+
+
 def test_a_corpus_with_no_death_is_refused(tmp_path):
     conn = schema.connect(tmp_path / "empty.db", migrate=True)
     with pytest.raises(cases.Unfair, match="nobody"):

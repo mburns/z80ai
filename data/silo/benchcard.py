@@ -72,7 +72,12 @@ NAME_LENGTH = 16
 def subjects(db: sqlite3.Connection, per_generation: int,
              ) -> dict[int, list[str]]:
     out: dict[int, list[str]] = {}
-    for generation in range(1, len(generate.GENERATIONS)):
+    # From the database rather than `generate.GENERATIONS`: under
+    # `--demography 2` the birth lottery decides how many cohorts there are.
+    row = db.execute("SELECT value FROM meta WHERE key = ?",
+                     (f"{SOURCE}.generations",)).fetchone()
+    count = int(row[0]) if row else len(generate.GENERATIONS)
+    for generation in range(1, count):
         rows = [r for (r,) in db.execute(
             "SELECT name FROM person WHERE source = ? AND generation = ? "
             "AND father IS NOT NULL AND length(name) = ? "

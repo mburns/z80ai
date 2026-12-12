@@ -2359,6 +2359,128 @@ findable would teach a player to stop looking.
 The key is a file beside the database rather than a table inside it, for the
 obvious reason.
 
+## Lives that add up
+
+```bash
+python data/silo/generate.py --demography 2
+```
+
+The default corpus is drawn, not lived. Seven fixed cohorts are paired
+within themselves, a birth is placed against the younger parent only, a
+second marriage is to anybody, a job is drawn at birth, and every death is
+dealt out in one pass at the end. A careful player finds the results through
+`LOOKUP`: a mother of 75, a man with two living wives, a Surgeon aged four.
+In a fair-play mystery every implausible record is a false clue, and these
+are louder than anything `--plant` puts in. A father who died a year before
+his son was born is a quieter contradiction than a 75-year-old mother.
+
+Version 2 keeps the cohorts and the pairing and changes the order: a death
+is drawn when a person is, so a marriage can know it is a second one and a
+birth can know which years both parents were alive.
+
+- **Births inside both parents' windows.** Mother 18 to 42, father 18 to 55,
+  after the wedding, before either death, and one a year per mother. A couple
+  whose window is shut has no more children.
+- **A birth lottery.** Every year after the founding has room for the flat
+  rate that reaches `--people` by the present, and a cohort has as many
+  children as fit. Births run evenly to year 219, so the living have infants.
+  Below about 250 people the founders are too few to keep the line going.
+  At seed 1, 100 asked for made 39, none of them alive. So version 2 refuses
+  any corpus that falls more than 2% short of `--people`, the way version 1
+  refuses a calendar it cannot fit.
+- **Remarriage only after widowhood**, for a survivor widowed before 55, to
+  an unmarried member of the same cohort within ten years of their age.
+- **No job before sixteen.** Anyone under sixteen now, or who died before
+  sixteen, has no occupation, department, shift or crew. The facts and edges
+  are left out rather than written blank, so the `person` view reads NULL.
+- **Department quotas.** The living workforce is held to weights by
+  function, with Mechanical and Farms largest and Judicial smallest, by largest
+  remainder.
+- **Capped titles, by succession.** A Sheriff serves until death, and the next
+  is appointed from the office's staff aged 30 to 60, so in the simulation the
+  terms never overlap. The records carry no dates, though. `job` says Sheriff
+  for every holder there ever was, and a player who compares birth and death
+  years can find two Sheriffs alive and adult in the same year. The cap holds
+  for the living: at most one Sheriff now. It is exactly one at every 10,000
+  person seed measured, but a small office can run out of staff of
+  appointable age. Seeds 1 to 10 at 600 people left two without a living
+  Sheriff, and at 300 people, three. Judge and Quartermaster work the same
+  way, and Deputy, Doctor and a few others have small caps.
+- **Mortality as a hazard.** Infant and child terms, a constant, and a
+  Gompertz term in age, loaded 1.6 times for Mining and 1.4 for Mechanical.
+  One uniform draw per person, by inversion.
+
+Seed 18 at 10,000 people, with the range over seeds 18 and 1 to 4:
+
+| check | version 1 | version 2 |
+|---|---:|---:|
+| mother older than 45 at a birth | 40 (33-51), oldest 75 (58-82) | 0 at every seed |
+| father older than 55 at a birth | 44 (39-72), oldest 72 (72-87) | 0 |
+| people with two living spouses | 34 (29-34) | 0 |
+| spouse records more than 15 years apart | 220 (192-236), widest 44 (44-53) | 0, widest 10 |
+| living under 16 with a job | 94 (62-101) | 0 |
+| died before 16 with a job | 47 (36-59) | 0 |
+| living Sheriffs / Judges / Doctors | 46 / 21 / 28 (43-50 / 21-37 / 28-50) | 1 / 1 / 6 at every seed |
+| children among the living | 3.5% (2.3-3.8%) | 21.6% (21.5-21.9%) |
+| living under 4 | 0 (0-3) | 129 (129-134) |
+| people | 10,000 | 9,999 (9,998-10,000) |
+| living | 2,655 (2,558-2,683) | 3,002 (2,985-3,009) |
+| generate and write | 2.9 s (2.7-3.4) | 3.1 s (2.8-3.3) |
+
+Counts follow the issue that asked for this (#125): a spouse gap is counted
+from both ends of the marriage, which is why version 1's figure is even.
+Generation costs the same either way. The simulation is under a second, and
+the rest is the SQLite write.
+
+The price is a little realism elsewhere. 7.9% of version 2's deaths come
+before thirty, against 2.1% in version 1, because the infant term is a
+hazard rather than a 4% coin. The median age at death is 71 in both. Miners
+and mechanics who died did so at 66.5 on average, against 70.2 for everybody
+else, at seed 18. Over six seeds the two ranges are 66.3-66.6 and 70.2-71.0.
+
+**The cases still draw.** `cases.py --seeds 100` on a version 2 corpus at seed
+18 made 100 cases with none refused. The circle grew from 4.9 suspects (4 to
+6) to 5.3 (5 to 7), and the spouse did it 7% of the time against 5%. One fix
+was needed. A household with real children put them in the circle as
+housemates and neighbours, 56 times in 100 cases, and eight of them were
+the killer. The circle now takes only the living who have a trade. Everybody
+in version 1 has one, so that filter changes no version 1 case, and
+`tests/transcripts/case7.txt` still replays. Version 1 had the same fault on
+a smaller scale: seven child suspects in 100 cases, one of them the killer.
+
+What it is not:
+
+- **No rank.** The issue asked for a head and a rank in every department.
+  The cap gives one Sheriff, but "deputy to whom" would need a rank fact or
+  edge, and that is a new relation for the card and the classifier.
+- **No Mayor.** No department has the title. Adding it would change version
+  1's articles.
+- **No dates on an office.** A dead Sheriff's record says Sheriff, without
+  the years served, so a reader sees overlapping Sheriffs that the
+  simulation never had. A term would be a new fact, which is a schema
+  decision.
+- **No age 0.** A year is the smallest unit and births stop at year 219, so
+  the youngest living person is one.
+- **Departments drawn at birth.** The mortality loading uses that
+  department. The quota pass afterwards moves a few of the living, which in
+  principle gave some people a miner's hazard and an office job.
+
+Version 1 stays the default, byte for byte. With the SQLite contents hashed
+table by table, excluding `meta`'s generation timestamp and the new
+`silo.demography` key, every table was compared against main at seven sizes
+and came out identical. The sizes run from seed 7 at 60 people with
+`--plant 3` to seed 18 at 10,000.
+
+The small sizes are there because they caught something. The first draft
+counted the generations it wrote, and sixty people do not reach the seventh.
+So the empty `Generation N` articles vanished, every article id after them
+moved, and `meta` said 3, all while the people were identical.
+
+`tests/test_silo.py` pins two fingerprints: the 600-person version 1 world,
+and the database written at 60 people, ids included. A future change cannot
+move version 1 silently. Every other number in this
+README was measured on version 1 and has not been re-measured on version 2.
+
 ## Reproducing it
 
 The database is not in git — 42 MB of derived data that three seconds rebuilds
@@ -2398,6 +2520,8 @@ and they are in git because nothing regenerates them.
 `tests/test_silo.py` builds a 600-person corpus and checks that it is coherent
 (nobody is their own ancestor, no parent died before their child was born,
 nothing is dated after the present year) and that the three readings of it
-agree — the graph edges, the SQL views, and the fact tables. It skips itself if
-Faker is not installed, which is why the rest of the repository still has no
-third-party dependency.
+agree — the graph edges, the SQL views, and the fact tables. It runs every
+check against both `--demography` versions. It skips itself if Faker is not
+installed, so nothing else in the repository needs Faker. CI installs the
+pinned Faker through `requirements-dev.txt`. Until version 2 went in, it did
+not, and CI had never run these tests.
