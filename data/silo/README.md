@@ -2589,9 +2589,10 @@ is 38,139 people.
   Cafeteria 0.02. A crewmate is named as a witness. A fatal accident names
   the dead and up to three of their crew. A cleaning names the Sheriff and
   the Judge, and since #127 the adult kin and whoever last accused the
-  cleaned. A storyteller adds a notable incident every other year: a
-  rockfall or a pump failure takes a whole crew and a fire takes a
-  corridor. Thefts, disputes, ration loans and appointments are people's
+  cleaned. A storyteller adds a notable incident every third year: a
+  rockfall takes a whole crew and a fire takes a corridor. Pump failures
+  and the rest of the plant's are the plant's own, each with a cause; see
+  "The plant" below. Thefts, disputes, ration loans and appointments are people's
   doing, and are drawn from their traits and who they meet; see "What
   people keep" below. Nobody under 16 is named in any role but a fire's
   resident. A theft once accused a baby who shared the victim's flat, and
@@ -3232,6 +3233,274 @@ What it is not:
   given them.** A year with no such death would be refused, with the reason.
   At 10,000 none of 100 seeds is.
 
+## The plant
+
+```bash
+python data/silo/generate.py --demography 3 --db silo3.db
+sqlite3 silo3.db "SELECT * FROM requisition"
+```
+
+A pump failure used to have its cause drawn from a hat: a seal, a bearing,
+or silt. SimSilo has the numbers to give it a cause a player can trace: its
+plant wears, its shops make the spare parts the plant is mended with, and a
+repair goes only as far as the scarcest part allows. `upkeep.py` runs that
+plant a year at a time (issue #138, phase 3), on SimSilo's `assets.toml`,
+`parts.toml` and the condition rule in its `assets.rs` (MIT, Copyright (c)
+2026 Michael Burns and SimSilo contributors), by way of `simsilo.py` and
+`economy.UNITS`.
+
+- **The units.** 86 of them, from 24 of SimSilo's asset classes. They are
+  Generators One to Three, the Backup Generator, Sump Pumps 1 to 12, Lift
+  Pumps 1 to 20, Chillers 1 to 10, Air Handlers 1 to 20, two Treatment
+  Trains, two Digesters, the five shops and eleven single units, from the
+  Fish Tanks to the Mine Works. SimSilo's one 275 MW generator is three sets
+  here, each with a third of its hours and parts, so the authored log of
+  Generator Three stays true. That log also says Generator One was taken
+  down in year 206, so from then on it wears, uses and fails nothing
+  (`economy.OUT_OF_SERVICE`). Each unit is kept by a department, and sits on
+  that department's home level when the level is inside SimSilo's band for
+  the unit, and otherwise on the band's first level. The generators share
+  Mechanical's Level 140, and the sump pumps start the Deep at 141. Nine
+  classes are left out. Grow lights, hydroponics, structure and domestic
+  fittings are per square metre or per person, with no unit to name, and
+  no department here keeps a composter, the mushroom house, the UV lamps,
+  the freeze dryer or the cryobank. SimSilo's still is the Distillery, since
+  "still" is an adverb in every question, and its servers are the Server
+  Room, one letter from the Cafeteria's Server.
+- **The parts.** The 21 counted parts the units' bills name, from Bolts and
+  Nuts to Circuit Boards. Each is made by one of four shops.
+- **A year.** First, a department's hours against its units' upkeep, scaled
+  from SimSilo's 10,000 to the target. At 2,086 hours a worker-year a
+  department that has any staff at all is fully staffed. Then each part:
+  the shop makes up to the year's use plus a 90-day stock, and no more than
+  1.25 times the year's use times (0.5 + 0.5 × the shop's condition). The
+  store meets what it can of the year's use. Then each unit's condition
+  moves by `wear × (2 × effort − 1)`, where effort is the staffing, times
+  the share of its scarcest part the store met, times (0.5 + 0.5 × the
+  condition of the shop that mends it). That is SimSilo's rule, taken per
+  year: a unit holds on half of everything and loses ground below that.
+- **Knocks.** Each shop loses half its condition with a 2% chance a year: a
+  fire, a cracked bed or a seized grinder, reported as a `Shop accident`.
+  This is ours, not SimSilo's, as the cleaning is. It is the one constant
+  here that can make a shortage, and it was set before anything was
+  measured and not moved after.
+- **Failures.** A unit fails with a yearly chance of its share of the
+  plant's upkeep hours × (1 + 4 × (1 − condition)). In good order that is
+  SimSilo's storyteller rate of one incident a year (`incidents_per_year`),
+  spread over the plant by hours. The cause is the part on the unit's bill
+  the store was shortest of, "Sump Pump 7, for want of leather cup seals",
+  when any was short. Otherwise it is a worn part, drawn by what the bill
+  costs the shop in hours, so a generator trips on its relays more often
+  than on its bolts. The report names up to three of the crew that keeps the
+  unit: the crew at the unit's place among its department's units, counted
+  round the department's crews in name order. Pump failures keep their old
+  kind. The others are `Generator trip`, `Chiller failure`, `Air handler
+  failure`, `Treatment failure` and `Breakdown`. The storyteller no longer
+  writes pump failures, and its rate falls from 0.5 to a third so rockfalls
+  and fires stay as common as they were.
+- **Requisitions.** A failure for want of a part is a row in `requisition`:
+  the unit, the part, how many, the crew member who asked, and the
+  Quartermaster in office, who decides. It is refused when the store held
+  less than one of the part at the start of the year, and the report then
+  names the Quartermaster as `refused`. Otherwise it is filled late.
+
+Every "for want of" has a `part_ledger` row in its year with less used than
+was needed, and a requisition citing the same report. Every refusal is by
+the Quartermaster of that year, against a store that was empty. Tests hold
+all of these, on a silo knocked twice as often so that there is something to
+hold. The plant draws on a stream of its own (`plant`) and reads the staff,
+the crews and the Quartermaster without changing them, so switching it off
+changes no birth, and a test checks that too.
+
+The card gets each unit and part as an article. Their edges are
+`located_in` a level, `kept_by` a department, `maintains` from the crew
+that keeps it now, and `made_in` a department for a part. Each plant report
+has a `concerned` edge to its unit, and a `short_of` edge to the part when
+one was short. Those are five new relations. The tables are `asset`,
+`part`, `asset_ledger` (a condition a unit-year), `part_ledger` (demand,
+made, used and stock a part-year) and `requisition`.
+
+### Calm, as SimSilo is
+
+With no knocks the plant is SimSilo's baseline: every part ends every year
+at 90 days of use, every unit stays at 1.0, and nothing is ever short
+(`design.md:966-969`, which says 80 to 90 days). A test holds it over four
+seeds. What the shops make in a calm year, against what SimSilo's whole
+baseline makes:
+
+| part | SimSilo | here | scale |
+|---|---:|---:|---:|
+| Ball Bearings | 70 | 68 | 0.97 |
+| Electric Motors | 27 | 26 | 0.96 |
+| Bolts and Nuts | 40,000 | 2,970 | 0.074 |
+| Pipe Fittings | 12,000 | 390 | 0.033 |
+| Circuit Boards | 4,500 | 46 | 0.010 |
+
+Bearings and motors go into the units named here, so the two agree. Bolts,
+fittings and boards go mostly into the grow lights, the hydroponics, the
+structure and the homes, which are left out.
+
+### Failures by class
+
+Over 219 years at seed 18, with seeds 1 to 4 in brackets, against what a
+plant in good order expects from its share of the hours:
+
+| class | expected a year | expected | seed 18 |
+|---|---:|---:|---:|
+| generators (three) | 0.152 | 33 | 22 (27-57) |
+| sewage digesters | 0.091 | 20 | 22 (15-25) |
+| chillers | 0.091 | 20 | 17 (16-38) |
+| treatment trains | 0.073 | 16 | 26 (16-25) |
+| sump pumps | 0.066 | 14 | 16 (10-20) |
+| fish tanks | 0.061 | 13 | 21 (10-21) |
+| Machine Shop | 0.061 | 13 | 17 (14-22) |
+| mine works | 0.049 | 11 | 17 (8-12) |
+| air handlers | 0.049 | 11 | 12 (5-14) |
+| lift pumps | 0.049 | 11 | 7 (9-12) |
+| recycler | 0.037 | 8 | 9 (4-12) |
+| chem plant | 0.037 | 8 | 5 (6-12) |
+| Electronics Lab | 0.024 | 5 | 8 (2-7) |
+| the other eleven | 0.159 | 35 | 43 |
+| all | 1.000 | 219 | 242 (204-292) |
+
+SimSilo has no discrete failures to set these against. Its plant only loses
+condition, and `docs/evidence.md` measures no failure by asset. The one
+figure it has is the storyteller's, one incident a year at full calm across
+its five kinds, of which a pump outage is one. A plant in good order fails
+here at that rate. The excess, 242 at seed 18 and 292 at seed 1, is units
+mended by a knocked shop, or short of a part.
+
+### Shortages, and the knocks behind them
+
+| | seed 18 | seed 1 | seed 2 | seed 3 | seed 4 |
+|---|---:|---:|---:|---:|---:|
+| knocks | 21 | 25 | 20 | 20 | 17 |
+| years any part was short | 8 | 45 | 8 | 32 | 0 |
+| failures | 242 | 292 | 225 | 229 | 204 |
+| of them for want of a part | 5 (2.1%) | 84 (29%) | 11 (4.9%) | 24 (10%) | 0 |
+| requisitions refused | 5 | 82 | 9 | 21 | 0 |
+| requisitions filled late | 0 | 2 | 2 | 3 | 0 |
+
+One knock never ran a store dry. A shop at half its condition still makes
+0.94 of a year's use and is mended back in five to ten years, so the
+90-day stock covers the gap. Every one of the nine runs of short years in
+these five seeds came after two or three knocks to the same shop within a
+few years. The store ran out one to three years after the last knock, and
+the first failure for want came one to five years after it. The Motor Shop
+is the usual one, and its motors, relays and cable the usual parts. At seed
+1 it was knocked in years 63, 67 and 69, and its parts were short from 70
+to 109: 78 failures for want and 82 of the 84 requisitions refused. At seed
+3 the Machine Shop was knocked twice in six years, and twelve parts ran
+short at once for four years.
+
+That forty-year run is a weakness of the rule, not a finding. A shop mends
+itself at (0.5 + 0.5 × its own condition), so one knocked to nothing climbs
+back slowly, and its parts with it. SimSilo floors the Machine Shop at its
+hands (`materials.hand_work`, 0.2), and this does not. The knock rate was
+not tuned for these runs, and is not tuned away from them either.
+
+### What happened, with the plant
+
+Events at seed 18, with seeds 1 to 4 in brackets, on main and on this
+branch. The people are the same at all five seeds, by the fingerprint of
+every simulated field, so "Lives, against SimSilo", the age pyramid and
+"Lives that still add up" do not move. Thefts, disputes, loans and
+appointments are drawn on the motives stream and do not move either.
+
+| kind | main | with the plant |
+|---|---:|---:|
+| Injury | 40,451 (40,330-40,830) | 40,424 (40,338-40,833) |
+| Fatal accident | 308 (284-302) | 308 (284-302) |
+| Sending to clean | 91 (86-96) | 91 (86-96) |
+| Rockfall | 50 (31-41) | 49 (32-50) |
+| Fire | 41 (28-35) | 27 (33-45) |
+| Pump failure | 26 (27-39) | 23 (22-32) |
+| Generator trip | - | 25 (29-61) |
+| Chiller failure | - | 17 (16-38) |
+| Air handler failure | - | 12 (5-14) |
+| Treatment failure | - | 48 (31-47) |
+| Breakdown | - | 117 (93-105) |
+| Shop accident | - | 21 (17-25) |
+| Transfer | 6 (2-7) | 6 (2-7) |
+
+Injuries, rockfalls and fires move only because the incident stream no
+longer draws pump failures, so every later draw on it is a different one.
+Rockfalls and fires together come at a third a year either way, 73 in 219
+years; they were 91 at seed 18 on main and are 76 now.
+
+### Does a case have a motive now? Again
+
+`cases.py --seeds 100`, with and without `--motive-report`, at seed 18 and
+10,000:
+
+| | main | with the plant |
+|---|---:|---:|
+| cases made / refused | 100 / 0 | 100 / 0 |
+| circle | 4.8 (4 to 6) | 4.8 (4 to 6) |
+| the spouse did it | 10% | 10% |
+| motive-holders in the circle | 2.46 | 2.46 |
+| the killer is a live holder | 30, against 25.5 by chance | 30, against 25.5 |
+| suspects named in an event with the victim | 2.46 | 2.47 |
+| suspects named in any event | 4.48 | 4.44 |
+| the victim's latest event, before the death | median 8 years | median 9 |
+| different victims | 43 | 43 |
+
+The cases are the same cases. A case is drawn from the grudges and debts,
+and the plant makes neither. A plant report shares a victim with a suspect
+when both were on the crew named, or the victim was the Quartermaster who
+refused. That happened once in 100 cases: 2.46 suspects a case to 2.47.
+Victims are 80 on average and mostly retired, and only the working are on a
+crew. A refused requisition becomes a motive only when phase 7 makes it a
+grudge.
+
+### What it costs
+
+The card at seed 18, built with the same classifier as #127's, on main and
+on this branch:
+
+| | main | with the plant | |
+|---|---:|---:|---:|
+| `SILO.bin` | 60,248 | 60,310 | +62 |
+| `SILO.IDX` | 7,308,205 | 7,323,626 | +15,421 |
+| `SILO.DAT` | 5,889,435 | 5,948,609 | +59,174 |
+| `SILO.GRF` | 8,073,207 | 8,091,094 | +17,887 |
+| `SILO.NAM` | 782,713 | 785,674 | +2,961 |
+| edges | 554,167 over 27 relations | 555,369 over 32 | +1,202 |
+| articles | 48,828 | 49,157 | +329 |
+| `buildworld --floors all` | 868,488 bytes | 868,488 bytes, the same file | 0 |
+| `generate.py --demography 3` | 25.3 s, 23.7 s | 24.6 s, 24.1 s | none measurable |
+
+That is 95,443 bytes in all, against the plan's estimate of 66 KB. The
+plan counted 220 failures and took off 38 storyteller pump failures. At
+seed 18 there are 263 plant reports, 242 failures and 21 knocks, and they
+replace 26 storyteller pump failures and 15 rockfalls and fires the new
+draws did not make. With the 86 units and 21 parts, that is 329 more
+articles at 236 bytes apiece. A plant report's lead names its unit, the part
+and up to four people, so it runs longer than the 167 bytes the plan
+assumed. The edges are 14.9 bytes each. The generation times were taken
+back to back, alternating, on one machine; the plant's yearly ledger is
+0.07 s of a 17.4 s simulation.
+
+What it is not:
+
+- **A refusal is not a grudge yet.** The requisition table names who asked
+  and who refused, but nobody holds anything against the Quartermaster.
+  That is phase 7.
+- **The doors do not speak of it.** No `libtestimony` path walks
+  `maintains`, `kept_by` or `concerned`, so a door cannot say "my crew keeps
+  that one". That is phase 5.
+- **No hand work.** See the forty-year run above.
+- **Hours do not bind.** In every year of every seed measured here, each
+  department had more than the hours its units' upkeep asks, so a
+  short-handed crew is never the cause of a failure. The rule is there for
+  a department that empties.
+- **Materials are not a ledger.** A shop never runs short of steel or
+  copper; SimSilo's steady state is flat over 220 years
+  (`design.md:583-591`). The plan had circuit boards unmakeable. They are
+  made here, as SimSilo's baseline makes 4,500 a year, because a founding
+  store of one year's use, 46 boards, that is never refilled would leave
+  every server, generator and the Electronics Lab short from year two.
+
 ## Reproducing it
 
 The database is not in git — 42 MB of derived data that three seconds rebuilds
@@ -3254,8 +3523,9 @@ The card is seven files in this directory, in the order they run:
 | `schema.py` | the database — tables, views, and what is not a table |
 | `generate.py` | the simulation, and the writer |
 | `history.py` | `--demography 3`, a silo lived a year at a time |
-| `economy.py` | version 3's titles, their weights and its home levels, mapped from SimSilo |
+| `economy.py` | version 3's titles, their weights, its home levels and its plant, mapped from SimSilo |
 | `motives.py` | what its people keep: traits, things, grudges, debts and secrets |
+| `upkeep.py` | its plant, a year at a time: wear, parts, shops, failures and requisitions |
 | `authored.py` | written entries, into the same tables — optional, and re-run after `generate.py` |
 | `questions.py` | what a graph walk can reach, against ground truth |
 | `relationpaths.py` | templated questions, labelled with the path they mean |
