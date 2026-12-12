@@ -630,6 +630,44 @@ def test_version_one_is_still_the_corpus_the_readme_measured(modules):
 V1_FINGERPRINT = "3e72393bec8c2986d247be1aa981fa5b5bea7ec506ea886bb1667947bb61341c"
 
 
+def _written(db: sqlite3.Connection) -> str:
+    """Articles with their ids, facts, edges and meta, as one digest.
+
+    Ids are in it because the card numbers documents by them; `generated` and
+    `demography` are not, because one is a clock and the other is new.
+    """
+    rows = [db.execute("SELECT id, title, lead FROM article ORDER BY id").fetchall(),
+            db.execute("SELECT subject, property, ordinal, value FROM fact "
+                       "ORDER BY subject, property, ordinal").fetchall(),
+            db.execute("SELECT subject, relation, object FROM edge "
+                       "ORDER BY subject, relation, object").fetchall(),
+            db.execute("SELECT key, value FROM meta WHERE key NOT IN "
+                       "('silo.generated', 'silo.demography') ORDER BY key").fetchall()]
+    return hashlib.sha256(repr(rows).encode()).hexdigest()
+
+
+def test_version_one_writes_the_same_database_at_a_tiny_size(modules, tmp_path):
+    """The world can be unchanged and the file not.
+
+    Sixty people do not reach the seventh generation, and version 1 writes
+    a `Generation N` article for all seven anyway. Counting the generations
+    instead dropped the empty ones, renumbered every article after them and
+    said 3 in `meta` - with the people themselves identical, so the pin
+    above could not see it. This digest was taken from the code before
+    version 2 existed.
+    """
+    generate, schema = modules
+    world = generate.populate(Random(7), 7, 60)
+    db = schema.connect(tmp_path / "silo.db", migrate=True)
+    generate.write(db, world, 7)
+    assert _written(db) == V1_WRITTEN_AT_60
+    assert db.execute("SELECT value FROM meta WHERE key = 'silo.generations'"
+                      ).fetchone()[0] == "7"
+
+
+V1_WRITTEN_AT_60 = "89f5834152e00432d8a0c89d6e1221163e3a59acec9afb43e6c37e04bf394d4f"
+
+
 def test_every_phrase_the_classifier_knows_is_a_path_the_card_can_walk(silo):
     """The one card-build failure with no symptom.
 
@@ -774,22 +812,24 @@ def test_every_birth_is_inside_both_parents_fertile_years(lives):
 
 
 def test_nobody_ever_has_two_living_spouses(lives):
-    """A second marriage follows the first spouse's death, never precedes it.
+    """Every marriage after the first begins after every earlier spouse died.
 
-    Checked through the children too: a child of the second marriage born
-    before the first spouse died would be a marriage the record dates wrongly.
+    Not only "two alive today": a widower who remarried while his first wife
+    still lived had two living spouses then, and the archive would date it.
+    `wed` is the year each marriage in `spouses` began.
     """
     people = lives.people
     remarried = [p for p in people if len(p.spouses) > 1]
     assert remarried, "no second marriages, so no half-siblings"
-    bigamous = [p.name for p in people
-                if sum(people[s].alive for s in p.spouses) > 1]
-    widowed_after = [p.name for p in remarried
-                     if any(people[s].died is None for s in p.spouses[:-1])]
-    early = [c.name for p in remarried for c in (people[i] for i in p.children)
-             if p.spouses[-1] in (c.father, c.mother)
-             and c.born <= (people[p.spouses[0]].died or 0)]
-    assert (bigamous, widowed_after, early) == ([], [], [])
+    undated = [p.name for p in people if len(p.wed) != len(p.spouses)]
+    overlapping = [(p.name, people[earlier].name)
+                   for p in remarried
+                   for i, start in enumerate(p.wed) if i > 0
+                   for earlier in p.spouses[:i]
+                   if people[earlier].died is None or people[earlier].died >= start]
+    bigamous_now = [p.name for p in people
+                    if sum(people[s].alive for s in p.spouses) > 1]
+    assert (undated, overlapping, bigamous_now) == ([], [], [])
 
 
 def test_spouses_are_within_ten_years_of_each_other(lives):
@@ -799,11 +839,11 @@ def test_spouses_are_within_ten_years_of_each_other(lives):
     assert max(gaps) <= 10
 
 
-def test_no_child_has_a_job(lives):
+def test_no_child_has_a_job(modules, lives):
     """Nobody under sixteen now, or who died before sixteen, has a trade."""
-    now = 220
+    generate, _ = modules
     children = [p for p in lives.people
-                if (p.died if p.died is not None else now) - p.born < 16]
+                if (p.died if p.died is not None else generate.NOW) - p.born < 16]
     assert children
     employed = [p.name for p in children if p.job or p.department or p.shift]
     assert employed == []
@@ -812,27 +852,36 @@ def test_no_child_has_a_job(lives):
 def test_no_child_has_a_job_in_the_database_either(silo_v2):
     """The writer leaves the facts and edges out rather than writing blanks,
     so the `person` view reads NULL - which is what `cases.py` filters on."""
-    _, schema, db = silo_v2
+    generate, schema, db = silo_v2
     assert db.execute(
         "SELECT COUNT(*) FROM person WHERE source = ? AND occupation IS NOT NULL "
-        "AND coalesce(died, 220) - born < 16", (schema.SOURCE,)).fetchone()[0] == 0
+        "AND coalesce(died, ?) - born < 16",
+        (schema.SOURCE, generate.NOW)).fetchone()[0] == 0
     assert db.execute(
         "SELECT COUNT(*) FROM edge e JOIN person p ON p.source = e.source "
         "AND p.name = e.subject WHERE e.source = ? "
         "AND e.relation IN ('works_in', 'job_is', 'shift_is', 'crew_is') "
-        "AND coalesce(p.died, 220) - p.born < 16", (schema.SOURCE,)).fetchone()[0] == 0
+        "AND coalesce(p.died, ?) - p.born < 16",
+        (schema.SOURCE, generate.NOW)).fetchone()[0] == 0
     assert db.execute("SELECT value FROM meta WHERE key = 'silo.demography'"
                       ).fetchone()[0] == "2"
 
 
-def test_a_capped_title_has_at_most_its_cap_alive(lives):
-    """One Sheriff and one Judge alive, not forty-six and twenty-one."""
+def test_a_capped_title_has_at_most_its_cap_alive(modules, lives):
+    """One Sheriff and one Judge alive, not forty-six and twenty-one.
+
+    Every title in `TITLE_CAPS` is held to its cap. Exactly one Sheriff and
+    one Judge holds at both of these seeds, but not at every seed: a small
+    office can run out of staff of appointable age (seed 3 at 300 people has
+    no living Sheriff), so the general claim is the cap and not the one.
+    """
+    generate, _ = modules
     alive = [p.job for p in lives.people if p.alive]
+    over = {title: alive.count(title) for title, cap in generate.TITLE_CAPS.items()
+            if alive.count(title) > cap}
+    assert over == {}
     assert alive.count("Sheriff") == 1
     assert alive.count("Judge") == 1
-    assert alive.count("Quartermaster") == 1
-    assert alive.count("Deputy") <= 4
-    assert alive.count("Doctor") <= 6
 
 
 def test_the_living_workforce_is_held_to_its_quotas(lives):
@@ -846,12 +895,13 @@ def test_the_living_workforce_is_held_to_its_quotas(lives):
     assert staff["Mechanical"] >= 6 * staff["Judicial"]
 
 
-def test_children_are_a_fifth_of_the_living(lives):
+def test_children_are_a_fifth_of_the_living(modules, lives):
     """Version 1 had under 4% and nobody under four; a silo that has a birth
     lottery has a nursery."""
+    generate, _ = modules
     living = [p for p in lives.people if p.alive]
-    children = [p for p in living if 220 - p.born < 16]
-    infants = [p for p in living if 220 - p.born < 4]
+    children = [p for p in living if generate.NOW - p.born < 16]
+    infants = [p for p in living if generate.NOW - p.born < 4]
     assert 0.15 < len(children) / len(living) < 0.30
     assert infants
 
@@ -865,6 +915,14 @@ def test_the_total_is_within_half_a_percent_of_the_number_asked_for(
     world = generate.populate(Random(seed), seed, asked, demography=2)
     assert asked - slack <= len(world.people) <= asked
 
+
+def test_a_silo_too_small_to_keep_its_line_going_is_refused(modules):
+    """At seed 1, 100 people asked for made 39 and nobody alive. Writing that
+    without a word would hand a measurement a corpus a third the size it
+    asked for."""
+    generate, _ = modules
+    with pytest.raises(SystemExit, match=r"made 39 of the 100 people asked for"):
+        generate.populate(Random(1), 1, 100, demography=2)
 
 def test_miners_die_younger(modules):
     """The hazard is loaded for Mining and Mechanical, and it shows."""

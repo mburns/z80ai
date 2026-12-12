@@ -2384,6 +2384,10 @@ birth can know which years both parents were alive.
 - **A birth lottery.** Every year after the founding has room for the flat
   rate that reaches `--people` by the present, and a cohort has as many
   children as fit. Births run evenly to year 219, so the living have infants.
+  Below about 250 people the founders are too few to keep the line going.
+  At seed 1, 100 asked for made 39, none of them alive. So version 2 refuses
+  any corpus that falls more than 2% short of `--people`, the way version 1
+  refuses a calendar it cannot fit.
 - **Remarriage only after widowhood**, for a survivor widowed before 55, to
   an unmarried member of the same cohort within ten years of their age.
 - **No job before sixteen.** Anyone under sixteen now, or who died before
@@ -2393,8 +2397,14 @@ birth can know which years both parents were alive.
   function, with Mechanical and Farms largest and Judicial smallest, by largest
   remainder.
 - **Capped titles, by succession.** A Sheriff serves until death, and the next
-  is appointed from the office's staff aged 30 to 60. No two are ever in office
-  at once, and exactly one is alive now. Judge and Quartermaster work the same
+  is appointed from the office's staff aged 30 to 60, so in the simulation the
+  terms never overlap. The records carry no dates, though. `job` says Sheriff
+  for every holder there ever was, and a player who compares birth and death
+  years can find two Sheriffs alive and adult in the same year. The cap holds
+  for the living: at most one Sheriff now. It is exactly one at every 10,000
+  person seed measured, but a small office can run out of staff of
+  appointable age. Seeds 1 to 10 at 600 people left two without a living
+  Sheriff, and at 300 people, three. Judge and Quartermaster work the same
   way, and Deputy, Doctor and a few others have small caps.
 - **Mortality as a hazard.** Infant and child terms, a constant, and a
   Gompertz term in age, loaded 1.6 times for Mining and 1.4 for Mechanical.
@@ -2446,7 +2456,9 @@ What it is not:
 - **No Mayor.** No department has the title. Adding it would change version
   1's articles.
 - **No dates on an office.** A dead Sheriff's record says Sheriff, without
-  the years served.
+  the years served, so a reader sees overlapping Sheriffs that the
+  simulation never had. A term would be a new fact, which is a schema
+  decision.
 - **No age 0.** A year is the smallest unit and births stop at year 219, so
   the youngest living person is one.
 - **Departments drawn at birth.** The mortality loading uses that
@@ -2455,10 +2467,18 @@ What it is not:
 
 Version 1 stays the default, byte for byte. With the SQLite contents hashed
 table by table, excluding `meta`'s generation timestamp and the new
-`silo.demography` key, seed 18 at 10,000, seed 5 at 600, and seed 7 at 3,000
-with `--plant 4` came out identical before and after the change.
-`tests/test_silo.py` pins a fingerprint of the 600-person version 1 corpus so
-that a future change cannot move it silently. Every other number in this
+`silo.demography` key, every table was compared against main at seven sizes
+and came out identical. The sizes run from seed 7 at 60 people with
+`--plant 3` to seed 18 at 10,000.
+
+The small sizes are there because they caught something. The first draft
+counted the generations it wrote, and sixty people do not reach the seventh.
+So the empty `Generation N` articles vanished, every article id after them
+moved, and `meta` said 3, all while the people were identical.
+
+`tests/test_silo.py` pins two fingerprints: the 600-person version 1 world,
+and the database written at 60 people, ids included. A future change cannot
+move version 1 silently. Every other number in this
 README was measured on version 1 and has not been re-measured on version 2.
 
 ## Reproducing it

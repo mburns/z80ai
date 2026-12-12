@@ -251,6 +251,12 @@ MAX_CHILDREN = 6
 COHORTS_V2 = 8
 #: The years the founders are born in, as version 1 has them.
 FOUNDING = (0, 22)
+#: How far short of ``--people`` version 2 may fall before it refuses. Over
+#: seeds 1-10 the worst miss was 1.3% at 300 people and 2.0% at 400; at 200
+#: six seeds in ten missed by more, and at 100 every seed made under 65.
+SHORTFALL = 0.02
+#: The smallest size that met `SHORTFALL` at every one of those seeds.
+MIN_PEOPLE_V2 = 250
 
 #: A survivor widowed younger than this may marry again, with this
 #: probability, somebody no further apart in age than the band.
@@ -301,6 +307,9 @@ class Person:
     father: int | None = None
     mother: int | None = None
     spouses: list[int] = field(default_factory=list)
+    #: The year each marriage in `spouses` began, in the same order. Version
+    #: 2 only: version 1 never decides when anybody married.
+    wed: list[int] = field(default_factory=list)
     children: list[int] = field(default_factory=list)
     died: int | None = None
     fate: str | None = None
@@ -726,8 +735,11 @@ def _children_v2(rng: Random, names: Names, couples: list[tuple[Person, Person]]
     meet inside those limits is left short, and the caller carries it on.
     """
     for man, woman in couples:
+        start = began[man.index, woman.index]
         man.spouses.append(woman.index)
         woman.spouses.append(man.index)
+        man.wed.append(start)
+        woman.wed.append(start)
     windows = [_window(c, began[c[0].index, c[1].index]) for c in couples]
     wanted = [rng.choices((1, 2, 3, 4), weights=(20, 38, 30, 12))[0]
               for _ in couples]
@@ -876,6 +888,15 @@ def _lives_v2(rng: Random, seed: int, target: int) -> list[Person]:
         couples, began = _unions(rng, cohort, people)
         people.extend(_children_v2(rng, names, couples, began,
                                    target - len(people), generation, people, room))
+    if target - len(people) > target * SHORTFALL:
+        # A small founding has too few couples to fill the lottery, and the
+        # line dies out: at seed 1, 100 asked for made 39 and nobody alive.
+        # Refused rather than written, the way version 1 refuses a calendar
+        # it cannot fit.
+        raise SystemExit(
+            f"version 2 made {len(people)} of the {target} people asked for - "
+            f"too few founders to keep the line going; ask for at least "
+            f"{MIN_PEOPLE_V2}, or use --demography 1")
     _unemploy(people)
     _rebalance(rng, people)
     _appoint(rng, people)
@@ -1403,8 +1424,12 @@ def write(db: sqlite3.Connection, world: World, seed: int,
         articles.append((SOURCE, fate,
                          f"{fate} is one of the two ways {SILO} records a death."))
         types.append((SOURCE, "fate", fate))
-    # Seven under version 1, eight under version 2: counted, not assumed.
-    generations = max(p.generation for p in world.people) + 1
+    # Version 1 writes all seven whether or not a tiny corpus reaches them,
+    # and has to keep doing so: counting them would renumber every article
+    # after the first missing one. Version 2's lottery decides how many
+    # cohorts there are, so there they are counted.
+    generations = (len(GENERATIONS) if world.demography == 1
+                   else max(p.generation for p in world.people) + 1)
     for g in range(generations):
         articles.append((SOURCE, generation(g),
                          f"{generation(g)} of {SILO}, counted from the "
