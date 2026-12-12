@@ -11,9 +11,12 @@ name: automerge
 # Drafts are skipped. Marking a pull request ready is what lets it merge.
 # Contributors' pull requests are left alone.
 #
-# The sweep runs on every pull request event, on every push to main, and by hand,
-# so a missed event is healed by the next one. It reads the current state of each
-# pull request rather than the event's payload.
+# The sweep runs on every pull request event, on every push to main, every ten
+# minutes, and by hand, so a missed event is healed by the next one. It reads the
+# current state of each pull request rather than the event's payload. The schedule
+# is what makes it work without a token: a merge that auto-merge makes with
+# GITHUB_TOKEN pushes to main without starting any workflow, this one included, so
+# the other pull requests it left behind would otherwise wait for their next event.
 #
 # The required checks are the guard: if main stopped requiring any, auto-merge would
 # merge at once, so the sweep does nothing.
@@ -28,6 +31,8 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
   push:
     branches: [main]
+  schedule:
+    - cron: '*/10 * * * *'
   workflow_dispatch:
 
 permissions:
