@@ -323,6 +323,49 @@ def test_with_a_ledger_one_motive_is_not_a_case(tmp_path):
     conn.close()
 
 
+def _lodger(conn: sqlite3.Connection, name: str, bearing: int, ring: str) -> None:
+    """A second working adult in a neighbour's flat, so two suspects share
+    one door."""
+    for prop, value, num in (("born", "162", 162), ("department", "IT", None),
+                             ("shift", "Second Shift", None), ("occupation", "Hand", None),
+                             ("sex", "man", None),
+                             ("address", schema.address(FLOOR, bearing, ring), None)):
+        conn.execute("INSERT INTO fact (source, subject, property, ordinal, value, "
+                     "kind, num) VALUES (?, ?, ?, 0, ?, ?, ?)",
+                     (SOURCE, name, prop, value, "number" if num is not None else "text", num))
+    conn.execute("INSERT INTO article (source, title, lead) VALUES (?, ?, ?)",
+                 (SOURCE, name, f"{name} is a person of Silo 18."))
+    conn.execute("INSERT INTO residence (source, person, floor, bearing, ring, since, "
+                 "until) VALUES (?, ?, ?, ?, ?, 180, NULL)", (SOURCE, name, FLOOR, bearing, ring))
+
+
+def test_with_a_ledger_a_motive_behind_a_shared_door_passes_the_victim_over(tmp_path):
+    """Two motive-holders behind one door could neither be accused there,
+    so neither is ever the killer - and naming them in the file would point
+    away from them. The only victim is passed over, though Fay alone
+    behind her door has a motive and could have been drawn."""
+    conn = _database(tmp_path)
+    lodger = "Ned V. Reyes"
+    _lodger(conn, lodger, 30, "A")
+    _grudges(conn, (*LEDGER, (3, "Dispute in Year 200", "Dispute", "a flat", lodger,
+                              "party", "grudge", True)))
+    with pytest.raises(cases.Unfair, match="no death this year"):
+        cases.generate(conn, seed=3)
+    conn.close()
+
+
+def test_with_a_ledger_a_circle_where_everybody_has_a_motive_is_refused(tmp_path):
+    """If all six had a motive, the motive would narrow nothing."""
+    conn = _database(tmp_path)
+    everybody = [(10 + i, f"Dispute in Year {200 + i}", "Dispute", "a flat", name,
+                  "party", "grudge", True)
+                 for i, name in enumerate((SPOUSE, NEIGHBOURS[1], COLLEAGUES[0], COMMITTEE))]
+    _grudges(conn, (*LEDGER, *everybody))
+    with pytest.raises(cases.Unfair, match="somebody without one"):
+        cases.generate(conn, seed=3)
+    conn.close()
+
+
 def test_a_corpus_with_no_death_is_refused(tmp_path):
     conn = schema.connect(tmp_path / "empty.db", migrate=True)
     with pytest.raises(cases.Unfair, match="nobody"):
