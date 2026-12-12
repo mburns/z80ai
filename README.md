@@ -228,6 +228,66 @@ Get running in under 5 minutes:
 
 For building from source or training your own models, see [TRAINING.md](TRAINING.md).
 
+## Play-test the mysteries, and send us what you typed
+
+The silo's murder cases are a text adventure, and both its parser and its
+archive only get better from lines their author did not write. Strangers'
+play is the one dataset this repository cannot make for itself. If you play
+a case, the files it leaves on the card are worth more to us than any bug
+report.
+
+**Build a case.** Any seed is a different murder. Avoid seed 7: its whole
+solution is pinned in `tests/transcripts/case7.txt`.
+
+```bash
+pip install -r requirements-dev.txt        # includes Faker for the silo
+python data/silo/generate.py               # writes data/silo.db, ~3 seconds
+python data/silo/cases.py --seed 23 -o CASE23.bin
+```
+
+Copy the `.bin` to an Agon Light's SD card, or to the `sdcard/` folder of
+[fab-agon-emulator](https://github.com/tomm/fab-agon-emulator), and run it
+by name. `HELP` lists the verbs.
+
+**What to send.**
+
+| File | What it is | Where |
+|---|---|---|
+| `SILO.ASK` | Every line the game could do nothing with, exactly as typed, one per line | The SD card, beside the binary |
+| `SILO.LOG` | Two bytes for each question you put to the archive | The SD card, if it exists |
+| A transcript | Your session copied from the screen: each `> command` followed by what the game printed | Paste from your terminal or emulator |
+
+`SILO.ASK` is the most valuable of the three. A transcript is more useful
+with a first line naming its case, in the format the tests use:
+
+```
+# world: cases:world_for_seed:23
+> look
+...
+```
+
+With that header, `python tools/transcript.py your-file.txt` replays it
+against the current build and shows anything that has changed since you
+played.
+
+**Also tell us** which seed you played, whether you won, who you accused,
+where you got stuck, and any command you expected to work that did not.
+
+**How to send it.** Open an issue with the
+[Play-test report](../../issues/new?template=playtest.yml) template and
+attach the files.
+
+**Before you send.** `SILO.ASK` holds what you typed, word for word, and
+issues are public. Remove anything personal. What you send is contributed
+under this repository's licence (MIT or Apache-2.0).
+
+**Where it goes.**
+- Unmatched lines become the wordings the parser is trained and judged on
+  ([#109](../../issues/109), [#151](../../issues/151)).
+- Transcripts become regression tests.
+- Where people got stuck feeds the difficulty measure
+  ([#108](../../issues/108)).
+
 ## Building
 
 `build.py` is one front end for every target. By default it picks the fastest
