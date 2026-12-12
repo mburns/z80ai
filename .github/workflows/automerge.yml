@@ -1,0 +1,46 @@
+name: automerge
+# Turns on GitHub's native auto-merge (squash, delete the branch) for pull requests
+# the repository owner opens or marks ready. GitHub then merges once the checks that
+# branch protection requires on main have passed. A draft is never scheduled: a draft
+# means "not ready", and `ready_for_review` is the event that schedules it.
+# Contributors' pull requests are left for review and merged by hand.
+#
+# The required checks are the guard. If main stopped requiring them, auto-merge would
+# merge at once, so this job refuses to schedule unless some are required.
+#
+# AUTOMERGE_TOKEN (optional): a personal access token with write access to the repo.
+# Without it the built-in GITHUB_TOKEN schedules the merge, and the resulting push to
+# main does not start another workflow run. Workflows started by GITHUB_TOKEN never
+# start new ones, so main gets no CI run of its own after the merge.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  schedule:
+    if: >-
+      github.event.pull_request.user.login == github.repository_owner &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Schedule squash merge when required checks pass
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          required=$(gh api "repos/$REPO/branches/$BASE" \
+            --jq '.protection.required_status_checks.contexts // [] | length')
+          if [ "${required:-0}" = "0" ]; then
+            echo "Branch '$BASE' requires no status checks, so auto-merge would merge"
+            echo "before CI ran. Not scheduling. Pull requests stacked on a feature"
+            echo "branch land here too; they are merged by hand."
+            exit 0
+          fi
+          gh pr merge "$PR" --repo "$REPO" --auto --squash --delete-branch
