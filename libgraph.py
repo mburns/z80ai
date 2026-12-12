@@ -94,8 +94,9 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 import libgraphcard
 
@@ -146,9 +147,15 @@ FIELD_RELATION: dict[str, tuple[str, int]] = {
 #: destroys the answer for the eleventh whose birthplace was already the
 #: country.
 #: `walkcoverage.py --db <db>` prints the curve for whichever corpus is to hand.
-CLIMB: dict[str, tuple[str, str]] = {
+#:
+#: These are the climbs this module declares, read-only. `CLIMB` starts as a
+#: copy and is the live registry: a corpus with types of its own adds climbs to
+#: it at import (`data/silo/generate.py`), so what `CLIMB` holds depends on what
+#: the process has imported and what `WIKIPEDIA_CLIMBS` holds does not.
+WIKIPEDIA_CLIMBS: Mapping[str, tuple[str, str]] = MappingProxyType({
     "in_country": ("located_in", "country"),
-}
+})
+CLIMB: dict[str, tuple[str, str]] = dict(WIKIPEDIA_CLIMBS)
 
 #: How many times a climb may step before giving up. Defined in `libgraphcard`
 #: and re-exported here, because the SQL walk, the card reference and the eZ80
