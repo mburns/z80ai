@@ -1,0 +1,66 @@
+name: Play-test report
+description: You played a silo mystery. Send us what you typed (SILO.ASK), your transcript, and where you got stuck.
+title: "Play-test: seed "
+labels: ["playtest"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. The lines the game could not understand are the most useful data this project gets.
+        **Before you send anything:** `SILO.ASK` holds what you typed, word for word, and this issue is public. Remove anything personal. What you send is contributed under this repository's licence (MIT or Apache-2.0).
+  - type: input
+    id: seed
+    attributes:
+      label: Seed
+      description: The `--seed` you built the case with.
+      placeholder: "23"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where you played
+      options:
+        - Agon Light (real hardware)
+        - fab-agon-emulator
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: Outcome
+      options:
+        - Won
+        - Accused the wrong person
+        - Ran out of time
+        - Gave up
+    validations:
+      required: true
+  - type: input
+    id: accused
+    attributes:
+      label: Who you accused, if anyone
+  - type: textarea
+    id: stuck
+    attributes:
+      label: Where you got stuck
+      description: Anything you expected to work that did not, things you could not find, and moments you did not know what to try next.
+  - type: textarea
+    id: ask
+    attributes:
+      label: SILO.ASK
+      description: Paste the contents of `SILO.ASK` from the SD card, or attach the file.
+      render: text
+  - type: textarea
+    id: transcript
+    attributes:
+      label: Transcript
+      description: |
+        Your session copied from the screen. If you can, start it with `# world: cases:world_for_seed:<seed>` so it can be replayed with `python tools/transcript.py`. Long transcripts can be attached as a file.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Anything else
+      description: Attach `SILO.LOG` if it exists, and add any other comments.
