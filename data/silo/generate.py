@@ -1681,7 +1681,7 @@ def stats(db: sqlite3.Connection) -> None:
         print(f"    {view:<24} {n:,}")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", type=Path, default=DB_PATH)
@@ -1704,7 +1704,16 @@ def main() -> None:
                          "quotas, capped titles and an age hazard; or 3, a "
                          "history lived a year at a time, where --people is "
                          "the living. See README.md")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+
+    if args.plant and args.demography == 3:
+        # The planter edits a finished pedigree: it moves deaths earlier and
+        # leaves dead tenants housed. Version 3's events and tenancies were
+        # lived against the real dates, so a moved death would leave a
+        # person named in an event after it, or a tenancy that outlives its
+        # tenant - anomalies in the corpus that are not in the key.
+        raise SystemExit("--plant does not work with --demography 3 yet: it "
+                         "would make contradictions it does not record")
 
     if args.stats:
         if not args.db.exists():

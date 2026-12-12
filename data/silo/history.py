@@ -7,7 +7,8 @@ Version 3 founds a silo in year 0 and runs it to `NOW`, one year at a time:
 deaths, careers, committee seats, pairing, the Birth Lottery, moves and
 incidents, in that order, each reading the state the one before left. What it
 adds to the corpus is what happened: a residence history (`tenancy`), an event
-log (`event`, `participant`) and the edges that let the walk reach both. See
+log (`event`, `participant`) and the edges that let the walk reach its
+notable events. See
 README.md, "Years that happen".
 
 ``--people`` means something different here. Versions 1 and 2 make that many
@@ -61,8 +62,9 @@ STRIDE = 1_000
 # --- death --------------------------------------------------------------------
 
 #: Yearly hazard ``(MAKEHAM + a * exp(b * age)) * (1.5 - longevity)``: a mode
-#: near 85 at the mean longevity of 0.5. Under one year it is `INFANT`, and
-#: nobody passes `OLDEST`.
+#: near 85 at the mean longevity of 0.5. Under one year it is ``INFANT *
+#: (1.5 - longevity)``, and nobody lives past `OLDEST`: a person is never
+#: older than 100, in the year they die or at the present.
 MAKEHAM = 0.0002
 GOMPERTZ = (3e-5, 0.095)
 INFANT = 0.01
@@ -98,9 +100,11 @@ PAIRING_AGE = (18, 45)
 #: Candidates looked at per pairing, before proximity weights them. A
 #: sample rather than the whole pool, so a year costs the same at any size.
 SAMPLE = 24
-#: Refused at or above this coefficient of kinship, counting ancestors up to
-#: `KIN_DEPTH` generations back: first cousins (1/16) are refused and half
-#: first cousins (1/32) are not.
+#: Refused at or above this coefficient of relationship - twice the
+#: coancestry, as SimSilo's `kinship` is - counting ancestors up to
+#: `KIN_DEPTH` generations back. Siblings are 1/2, first cousins 1/8, and
+#: first cousins once removed and half first cousins 1/16: all refused.
+#: Second cousins, 1/32, are not.
 KINSHIP_LIMIT = 0.05
 KIN_DEPTH = 4
 #: Proximity weights: how people meet.
@@ -110,9 +114,11 @@ BAND = 12
 
 #: The Lottery: tickets are last year's deaths plus a quarter of the gap to
 #: the target, capped, and drawn among partnered women of `TICKET_AGE`.
+#: SimSilo's cap of 260 a year is for its own 10,000, so it scales with the
+#: target here: an absolute 260 topped a 20,000 silo out near 15,700.
 TICKET_AGE = (20, 40)
 GAP_SHARE = 0.25
-TICKET_CAP = 260
+TICKET_CAP = 260 / 10_000
 TICKET_SHARE = 0.04
 TICKET_RATE = 1.5 / 80
 #: Conception within the ticket's year (ours, 90%), then no miscarriage
@@ -123,13 +129,16 @@ SHORTFALL = 0.15
 #: The smallest target that kept its living at every seed from 1 to 10. Below
 #: it the cap of 1.5 x target / 80 tickets, in whole tickets, is fewer births
 #: than the deaths: at 100, one ticket a year against 1.3 deaths, and the
-#: line dies out. At 150 eight seeds in ten did.
-MIN_PEOPLE = 200
+#: line dies out. At 150 every seed did, and at 200 one in ten.
+MIN_PEOPLE = 250
 
 # --- careers ------------------------------------------------------------------
 
 APPRENTICE = 14
 RETIREMENT = 65
+#: Nobody younger is accused, blamed, or named as doing anything: a child
+#: may be a resident in a fire report and nothing else.
+RESPONSIBLE = g.WORKING_AGE
 #: A 2% chance a week of moving from an overstaffed department to a short
 #: one, as a yearly chance.
 TRANSFER = 1 - (1 - 0.02) ** 52
@@ -189,6 +198,12 @@ CAUSES: dict[str, tuple[str, ...]] = {
 WITNESSES = 3
 CORRIDOR = 8
 EVENT_KINDS: tuple[str, ...] = (INJURY, ACCIDENT, SENDING, TRANSFERRED, *STORY)
+#: The kinds that become articles and edges. Every event is in the `event`
+#: and `participant` tables; an injury is 98% of them and nobody's motive,
+#: and as an article it cost an FTS row, edges and two lead sentences apiece.
+NOTABLE: frozenset[str] = frozenset(EVENT_KINDS) - {INJURY}
+#: Roles a child may hold. Every other role is somebody doing something.
+PASSIVE: frozenset[str] = frozenset({"resident"})
 
 
 def stream(seed: int, name: str) -> Random:
@@ -199,7 +214,7 @@ def stream(seed: int, name: str) -> Random:
 def hazard(age: int, longevity: float) -> float:
     """The yearly hazard of a natural death, before any trade loading."""
     if age < 1:
-        return INFANT
+        return INFANT * (1.5 - longevity)
     return (MAKEHAM + GOMPERTZ[0] * math.exp(GOMPERTZ[1] * age)) * (1.5 - longevity)
 
 
@@ -211,6 +226,47 @@ def survival() -> list[float]:
         out.append(alive)
         alive *= 1.0 - hazard(age, 0.5)
     return out
+
+
+class Kinship:
+    """Wright's coefficient of relationship, by the path method.
+
+    For every ancestor two people share within `KIN_DEPTH` generations, each
+    pair of lines of descent from it - one to each person - that meet at
+    that ancestor and nowhere else adds one half to the power of the
+    generations on both lines. A line through a parent who is itself shared
+    is not counted again at the grandparent, which is how siblings come out
+    at 1/2 rather than 3/4. The ancestor's own inbreeding is left out; with
+    first cousins refused there is almost none to leave.
+    """
+
+    def __init__(self, people: list[Person]) -> None:
+        self.people = people
+        self.lines: dict[int, list[tuple[int, ...]]] = {}
+
+    def _lines(self, p: Person) -> list[tuple[int, ...]]:
+        """Every line upward from ``p``: ``(p, parent, grandparent, ...)``,
+        up to `KIN_DEPTH` generations, ``(p,)`` included."""
+        found = self.lines.get(p.index)
+        if found is None:
+            found = [(p.index,)]
+            for i in (p.father, p.mother):
+                if i is not None:
+                    found += [(p.index, *line) for line in self._lines(self.people[i])
+                              if len(line) < KIN_DEPTH + 1]
+            self.lines[p.index] = found
+        return found
+
+    def relationship(self, a: Person, b: Person) -> float:
+        theirs: dict[int, list[tuple[int, ...]]] = {}
+        for line in self._lines(b):
+            theirs.setdefault(line[-1], []).append(line)
+        total = 0.0
+        for mine in self._lines(a):
+            for other in theirs.get(mine[-1], ()):
+                if len(set(mine) & set(other)) == 1:
+                    total += 0.5 ** (len(mine) + len(other) - 2)
+        return total
 
 
 def _clip(x: float) -> float:
@@ -292,7 +348,7 @@ class History:
         self.seats: dict[str, list[_Seat]] = {}
         self.events: list[Event] = []
         self.titles: dict[tuple[str, int], int] = {}
-        self.ancestry: dict[int, dict[int, list[int]]] = {}
+        self.kin = Kinship(self.people)
         self.census: list[tuple[int, int, int, int]] = []
         self.deaths_last = 0
         #: Founding only: a founding mother's index -> her household's.
@@ -322,6 +378,10 @@ class History:
 
     def _event(self, year: int, kind: str, place: str, cause: str,
                roles: list[tuple[Person, str]]) -> None:
+        young = [(p.name, role) for p, role in roles
+                 if role not in PASSIVE and year - p.born < RESPONSIBLE]
+        if young:
+            raise ValueError(f"a {kind} in year {year} names children: {young}")
         n = self.titles.get((kind, year), 0) + 1
         self.titles[kind, year] = n
         title = f"{kind} in Year {year}" + (f" ({n})" if n > 1 else "")
@@ -470,7 +530,9 @@ class History:
             work = (INJURY_RATE.get(p.department, 0.0) * FATAL_SHARE.get(p.department, 0.0)
                     if self._working(p) else 0.0)
             clean = CLEANING if age >= COMING_OF_AGE else 0.0
-            if age >= OLDEST or u < natural:
+            # `age` is completed years; `year - p.born` is the age reached
+            # this year, and nobody reaches 101.
+            if year - p.born >= OLDEST or u < natural:
                 dead.append((p, INFANCY if age < 1 else NATURAL))
             elif u < natural + work:
                 dead.append((p, AT_WORK))
@@ -581,7 +643,7 @@ class History:
                 now = self._deficit()
                 to = max(sorted(now), key=lambda d: now[d])
                 if now[to] < 1:
-                    return
+                    break
                 p = self.people[i]
                 self._off_work(p)
                 self._event(year, TRANSFERRED, dept, f"to {to}", [(p, "transferred")])
@@ -647,26 +709,6 @@ class History:
 
     # --- pairing ------------------------------------------------------------
 
-    def _ancestors(self, p: Person) -> dict[int, list[int]]:
-        """Ancestor -> the depth of every path to it, self at 0."""
-        found = self.ancestry.get(p.index)
-        if found is not None:
-            return found
-        out: dict[int, list[int]] = {p.index: [0]}
-        for parent in self._parents(p):
-            for a, depths in self._ancestors(parent).items():
-                out.setdefault(a, []).extend(d + 1 for d in depths if d + 1 <= KIN_DEPTH)
-        out = {a: d for a, d in out.items() if d}
-        self.ancestry[p.index] = out
-        return out
-
-    def kinship(self, a: Person, b: Person) -> float:
-        """The coefficient of kinship over `KIN_DEPTH` generations: one half
-        to the power of each path's length plus one, summed."""
-        mine, theirs = self._ancestors(a), self._ancestors(b)
-        return sum(0.5 ** (x + y + 1) for anc in mine.keys() & theirs.keys()
-                   for x in mine[anc] for y in theirs[anc])
-
     def _closeness(self, a: Person, b: Person) -> float:
         weight = 1.0
         if a.crew and a.crew == b.crew:
@@ -702,7 +744,7 @@ class History:
                 man = rng.choices(pool, weights=weights)[0]
                 at = pool.index(man)
                 del pool[at], weights[at]
-                if self.kinship(man, woman) < KINSHIP_LIMIT:
+                if self.kin.relationship(man, woman) < KINSHIP_LIMIT:
                     taken.add(man.index)
                     self._marry(man, woman, year)
                     break
@@ -724,7 +766,8 @@ class History:
         rng = self.rng["births"]
         living = len(self.alive)
         tickets = self.deaths_last + GAP_SHARE * (self.target - living)
-        cap = min(TICKET_CAP, TICKET_SHARE * living, TICKET_RATE * self.target)
+        cap = min(TICKET_CAP * self.target, TICKET_SHARE * living,
+                  TICKET_RATE * self.target)
         n = max(0, min(round(tickets), int(cap)))
         eligible = []
         for age in range(TICKET_AGE[0], TICKET_AGE[1] + 1):
@@ -840,7 +883,8 @@ class History:
         elif kind == "Theft" and p.home is not None:
             others = sorted((self.crews.get(p.crew, set())
                              | self.flats.occupants.get(p.home, set())) - {p.index})
-            others = [i for i in others if i in self.alive] or living
+            others = [i for i in others if i in self.alive
+                      and year - self.people[i].born >= RESPONSIBLE] or living
             accused = self.people[rng.choice(others)]
             if accused is not p:
                 self._event(year, kind, schema.address(*p.home), cause,
@@ -858,11 +902,13 @@ class History:
 
     def _world(self) -> World:
         living = len(self.alive)
-        if living < self.target * (1 - SHORTFALL):
+        if abs(living - self.target) > self.target * SHORTFALL:
+            why = (f"too few to keep the Lottery going; ask for at least {MIN_PEOPLE}"
+                   if self.target < MIN_PEOPLE * 2 else
+                   "the Lottery could not hold it there")
             raise SystemExit(
                 f"version 3 has {living} living of the {self.target} asked for - "
-                f"too few to keep the Lottery going; ask for at least "
-                f"{MIN_PEOPLE}, or use --demography 1")
+                f"{why}, or use --demography 1")
         world = World(self.people, demography=3)
         world.dwellings = self.flats.every()
         world.events = self.events
@@ -894,9 +940,12 @@ def simulate(seed: int, target: int, incidents: bool = True) -> World:
 # --- writing ------------------------------------------------------------------
 #
 # What `generate.write` adds under version 3. Every edge here ends on an
-# article - an event, an event kind, a year, or a place that is already one -
-# because an edge to a title with no article is dropped from the card without
-# a word.
+# article - a notable event, a year, or a place that is already one - because
+# an edge to a title with no article is dropped from the card without a word.
+#
+# Only the `NOTABLE` kinds become articles. The title already says the kind
+# and the year ("Rockfall in Year 132"), so the event's only edge out is
+# `event_at`; a hub edge to the kind or the year would be the title again.
 
 Article = tuple[str, str, str]
 Edge = tuple[str, str, str, str]
@@ -904,8 +953,12 @@ Edge = tuple[str, str, str, str]
 
 def years(world: World) -> set[int]:
     """The years version 3's edges point at, beyond births, deaths and moves."""
-    return ({e.year for e in world.events}
-            | {p.retired for p in world.people if p.retired is not None})
+    return {p.retired for p in world.people if p.retired is not None}
+
+
+def _notable(world: World, p: Person) -> list[tuple[Event, str]]:
+    return [(world.events[i], role) for i, role in p.events
+            if world.events[i].kind in NOTABLE]
 
 
 def lead(world: World, p: Person) -> list[str]:
@@ -913,34 +966,30 @@ def lead(world: World, p: Person) -> list[str]:
     `person_edges` yields."""
     who = "He" if p.male else "She"
     out = [f"{who} retired in year {p.retired}."] if p.retired is not None else []
-    out += [f"{who} is named in the report of the {world.events[i].title} as {role}."
-            for i, role in p.events]
+    out += [f"{who} is named in the report of the {e.title} as {role}."
+            for e, role in _notable(world, p)]
     return out
 
 
 def person_edges(world: World, p: Person) -> list[tuple[str, str]]:
     out = [("retired_in_year", g.year(p.retired))] if p.retired is not None else []
-    return out + [("took_part_in", world.events[i].title) for i, _ in p.events]
+    return out + [("took_part_in", e.title) for e, _ in _notable(world, p)]
 
 
 def corpus(world: World) -> tuple[list[Article], list[Edge], list[Article]]:
-    """Articles, edges and entity types for the event log."""
+    """Articles, edges and entity types for the notable events."""
     source = schema.SOURCE
     articles: list[Article] = []
     edges: list[Edge] = []
     types: list[Article] = []
-    for kind in EVENT_KINDS:
-        articles.append((source, kind, f"{kind} is a kind of event in the records "
-                                       f"of {g.SILO}."))
-        types.append((source, "event_kind", kind))
     for e in world.events:
+        if e.kind not in NOTABLE:
+            continue
         named = ", ".join(f"{world.people[i].name} ({role})" for i, role in e.roles)
         articles.append((source, e.title, f"The {e.title} happened at {e.place}: "
                                           f"{e.cause}. Named in the report: {named}."))
         types.append((source, "event", e.title))
-        edges += [(source, e.title, "event_year", g.year(e.year)),
-                  (source, e.title, "event_kind", e.kind),
-                  (source, e.title, "event_at", e.place)]
+        edges.append((source, e.title, "event_at", e.place))
     return articles, edges, types
 
 

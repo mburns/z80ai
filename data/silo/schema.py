@@ -178,7 +178,7 @@ CREATE TABLE IF NOT EXISTS tenancy (
 ) STRICT, WITHOUT ROWID;
 
 -- Something that happened. `title` is its article, which is what the
--- `took_part_in`, `event_year`, `event_kind` and `event_at` edges point at;
+-- `took_part_in` edges point at, for the notable kinds that have one;
 -- `place` is an article too. No `fact` rows: the `person` view is every
 -- subject with facts, and an event there would be a person nobody bore.
 CREATE TABLE IF NOT EXISTS event (

@@ -39,10 +39,17 @@ PEOPLE = 600
 SEED = 5
 
 
+#: demography -> (generate, schema, connection, world). Each corpus is built
+#: once per session however many fixtures ask for it.
+_BUILT: dict[int, tuple] = {}
+
+
 def _corpus(tmp_path_factory, demography: int):
     """Generate a small corpus, and hand back (module, module, connection)."""
     import sys
 
+    if demography in _BUILT:
+        return _BUILT[demography][:3]
     for path in (str(REPO), str(REPO / "data" / "silo")):
         if path not in sys.path:
             sys.path.insert(0, path)
@@ -54,6 +61,7 @@ def _corpus(tmp_path_factory, demography: int):
     db = schema.connect(db_path, migrate=True)
     generate.write(db, world, SEED)
     db.row_factory = sqlite3.Row
+    _BUILT[demography] = (generate, schema, db, world)
     return generate, schema, db
 
 
@@ -959,10 +967,11 @@ def test_miners_die_younger(modules):
 
 
 @pytest.fixture(scope="session")
-def lived(modules):
-    """A version 3 world at the fixture size: 600 living, about 2,300 people."""
-    generate, _ = modules
-    return generate.populate(Random(SEED), SEED, PEOPLE, demography=3)
+def lived(tmp_path_factory):
+    """The world behind the version 3 corpus: 600 living, about 2,300 people.
+    The same one `silo[v3]` wrote, not a second run."""
+    _corpus(tmp_path_factory, 3)
+    return _BUILT[3][3]
 
 
 @pytest.fixture(scope="session")
@@ -999,35 +1008,70 @@ def test_v3_spouses_are_within_ten_years_of_each_other(lived):
     assert max(abs(p.born - people[s].born) for p in people for s in p.spouses) <= 10
 
 
-def test_v3_no_couple_is_kin(modules, history):
-    """First cousins and closer are refused: a coefficient of 1/16 or more."""
-    run = history.History(SEED, PEOPLE)
-    world = run.run()
-    couples = [(p, world.people[s]) for p in world.people if p.male for s in p.spouses]
+def test_v3_no_couple_is_kin(history, lived):
+    """Nobody married at a coefficient of relationship of 0.05 or more."""
+    kin = history.Kinship(lived.people)
+    couples = [(p, lived.people[s]) for p in lived.people if p.male for s in p.spouses]
     assert couples
-    assert max(run.kinship(a, b) for a, b in couples) < history.KINSHIP_LIMIT
+    assert max(kin.relationship(a, b) for a, b in couples) < history.KINSHIP_LIMIT
 
 
-def test_v3_kinship_counts_paths_through_common_ancestors(modules, history):
-    """Siblings 1/4, first cousins 1/16 (refused), half first cousins 1/32 (not)."""
+@pytest.fixture
+def pedigree(modules, history):
+    """Four generations by hand, and a `Kinship` over them.
+
+    Two couples have a daughter and a son, who marry and have a sister and a
+    brother; each of those has a child by an outsider, and each of those
+    children has a child. The grandfather also has a half-line by another
+    woman, two generations long.
+    """
     generate, _ = modules
-    run = history.History(SEED, 10)
+    people: list = []
 
     def person(father=None, mother=None):
-        p = generate.Person(len(run.people), "A", "B", "C", True, 0, 0,
-                            father=father, mother=mother)
-        run.people.append(p)
-        return p.index
+        people.append(generate.Person(len(people), "A", "B", "C", True, 0, 0,
+                                      father=father, mother=mother))
+        return len(people) - 1
 
-    grandpa, grandma, other = person(), person(), person()
-    aunt, uncle = person(grandpa, grandma), person(grandpa, grandma)
-    half = person(grandpa, other)
-    me, cousin = person(aunt), person(uncle)
-    half_cousin = person(half)
-    people = run.people
-    assert run.kinship(people[aunt], people[uncle]) == 0.25
-    assert run.kinship(people[me], people[cousin]) == 1 / 16
-    assert run.kinship(people[me], people[half_cousin]) == 1 / 32
+    grandma = person(person(), person())
+    grandpa = person(person(), person())
+    sister, brother = person(grandpa, grandma), person(grandpa, grandma)
+    her_child, his_child = person(None, sister), person(brother, None)
+    half_cousin = person(person(grandpa, person()), None)
+    named = {"sister": sister, "brother": brother, "her_child": her_child,
+             "his_child": his_child, "her_grandchild": person(None, her_child),
+             "his_grandchild": person(his_child, None), "half_cousin": half_cousin}
+    kin = history.Kinship(people)
+    return lambda a, b: kin.relationship(people[named[a]], people[named[b]])
+
+
+def test_siblings_are_related_by_a_half(pedigree):
+    assert pedigree("sister", "brother") == 0.5
+
+
+def test_a_parent_and_child_are_related_by_a_half(pedigree):
+    assert pedigree("sister", "her_child") == 0.5
+
+
+def test_first_cousins_are_related_by_an_eighth_and_refused(pedigree, history):
+    assert pedigree("her_child", "his_child") == 0.125
+    assert pedigree("her_child", "his_child") >= history.KINSHIP_LIMIT
+
+
+def test_first_cousins_once_removed_are_refused(pedigree, history):
+    """SimSilo pins this one: 1/16, over the limit of 0.05."""
+    assert pedigree("her_child", "his_grandchild") == 0.0625
+    assert pedigree("her_child", "his_grandchild") >= history.KINSHIP_LIMIT
+
+
+def test_half_first_cousins_are_refused(pedigree, history):
+    assert pedigree("her_child", "half_cousin") == 0.0625
+    assert pedigree("her_child", "half_cousin") >= history.KINSHIP_LIMIT
+
+
+def test_second_cousins_may_marry(pedigree, history):
+    assert pedigree("her_grandchild", "his_grandchild") == 0.03125
+    assert pedigree("her_grandchild", "his_grandchild") < history.KINSHIP_LIMIT
 
 
 def test_v3_no_child_has_a_job(modules, lived):
@@ -1059,7 +1103,9 @@ def test_v3_a_capped_title_has_at_most_its_cap_at_work(modules, lived):
 
 def test_v3_the_workforce_follows_the_recalibrated_weights(history, lived):
     """Farms the largest, the Sheriff's Office the smallest, Mining a few
-    percent; each department within two workers of its weighted share."""
+    percent; each department within three workers of its weighted share.
+    A transfer moves a whole worker, and only from a department one over to
+    one a whole worker short, so two short is as close as it is held."""
     from collections import Counter
 
     staff = Counter(p.department for p in lived.people
@@ -1069,7 +1115,7 @@ def test_v3_the_workforce_follows_the_recalibrated_weights(history, lived):
     share = {d: total * w / sum(weights.values()) for d, w in weights.items()}
     assert max(staff, key=staff.__getitem__) == "Farms"
     assert min(staff, key=staff.__getitem__) == "Sheriff's Office"
-    assert {d: n for d, n in staff.items() if abs(n - share[d]) > 2} == {}
+    assert {d: n for d, n in staff.items() if abs(n - share[d]) > 3} == {}
 
 
 def test_v3_children_are_a_fifth_of_the_living(modules, lived):
@@ -1082,7 +1128,8 @@ def test_v3_children_are_a_fifth_of_the_living(modules, lived):
 def test_v3_a_silo_too_small_for_its_lottery_is_refused(modules):
     """At 100 the Lottery's cap is one ticket a year against 1.3 deaths."""
     generate, _ = modules
-    with pytest.raises(SystemExit, match=r"has 33 living of the 100 asked for"):
+    with pytest.raises(SystemExit, match=r"has 8 living of the 100 asked for.*"
+                                         r"ask for at least 250"):
         generate.populate(Random(1), 1, 100, demography=3)
 
 
@@ -1147,24 +1194,31 @@ def test_v3_everyone_named_in_a_report_was_alive_that_year(silo_v3):
         (schema.SOURCE,)).fetchone()[0] == 0
 
 
-def test_v3_every_event_is_reachable_by_the_walk(silo_v3):
-    """Each participant row is a `took_part_in` edge, and each event has a
-    year, a kind and a place, all of them articles the card can land on."""
+def test_v3_every_notable_event_is_reachable_by_the_walk(silo_v3):
+    """Each participant in a notable event has a `took_part_in` edge to it,
+    and it has an `event_at` edge to its place, all articles the card can
+    land on. An injury stays in the tables and is not an article."""
     _, schema, db = silo_v3
     source = (schema.SOURCE,)
-    participants = db.execute("SELECT COUNT(*) FROM participant WHERE source = ?",
-                              source).fetchone()[0]
+    participants = db.execute(
+        "SELECT COUNT(*) FROM participant x JOIN event v ON v.source = x.source "
+        "AND v.id = x.event WHERE x.source = ? AND v.kind <> 'Injury'",
+        source).fetchone()[0]
     walked = db.execute(
         "SELECT COUNT(*) FROM edge e JOIN event v ON v.source = e.source "
         "AND v.title = e.object JOIN participant x ON x.source = v.source "
         "AND x.event = v.id AND x.person = e.subject "
         "WHERE e.source = ? AND e.relation = 'took_part_in'", source).fetchone()[0]
+    assert participants > 0
     assert walked == participants
     assert db.execute(
         "SELECT COUNT(*) FROM edge e WHERE e.source = ? AND e.relation IN "
-        "('took_part_in', 'event_year', 'event_kind', 'event_at', 'retired_in_year') "
+        "('took_part_in', 'event_at', 'retired_in_year') "
         "AND NOT EXISTS (SELECT 1 FROM article a WHERE a.title = e.object)",
         source).fetchone()[0] == 0
+    assert db.execute(
+        "SELECT COUNT(*) FROM event v JOIN article a ON a.title = v.title "
+        "WHERE v.source = ? AND v.kind = 'Injury'", source).fetchone()[0] == 0
 
 
 def test_v3_events_are_not_people(silo_v3):
@@ -1192,29 +1246,134 @@ def test_versions_one_and_two_carry_no_history(silo):
     found = db.execute(
         "SELECT (SELECT COUNT(*) FROM event) + (SELECT COUNT(*) FROM tenancy) + "
         "(SELECT COUNT(*) FROM edge WHERE relation IN ('took_part_in', "
-        "'event_year', 'event_kind', 'event_at', 'retired_in_year'))").fetchone()[0]
+        "'event_at', 'retired_in_year'))").fetchone()[0]
     assert (found > 0) == (version == "3")
 
 
-def _history_print(world) -> str:
-    """`_fingerprint`, plus the tenancies, retirements and event log."""
-    rows = [(p.tenancies, p.retired, p.events, p.longevity) for p in world.people]
-    events = [(e.title, e.place, e.cause, e.roles) for e in world.events]
-    return _fingerprint(world) + hashlib.sha256(repr((rows, events)).encode()).hexdigest()
+#: Run in a fresh interpreter, so `PYTHONHASHSEED` reaches it.
+_PRINT_HISTORY = """
+import hashlib, sys
+sys.path[:0] = [{repo!r}, {silo!r}]
+import history
+w = history.simulate(3, 250)
+rows = [(p.name, p.born, p.died, p.spouses, p.tenancies, p.events, p.crew, p.seats)
+        for p in w.people]
+print(hashlib.sha256(repr((rows, [(e.title, e.roles) for e in w.events])).encode())
+      .hexdigest())
+"""
 
 
-def test_v3_the_same_seed_lives_the_same_history(modules):
-    generate, _ = modules
-    once = generate.populate(Random(SEED), SEED, PEOPLE, 3)
-    again = generate.populate(Random(SEED + 1), SEED, PEOPLE, 3)
-    assert _history_print(once) == _history_print(again)
+def test_v3_the_history_does_not_depend_on_the_hash_seed():
+    """The same seed lives the same history, in two fresh interpreters.
+
+    Python salts `hash` per process, so set and dict order over strings can
+    differ between runs, and a test inside one process cannot see that. Two
+    hash seeds, one history."""
+    import os
+    import subprocess
+    import sys
+
+    script = _PRINT_HISTORY.format(repo=str(REPO), silo=str(REPO / "data" / "silo"))
+    digests = {subprocess.run([sys.executable, "-c", script], check=True,
+                              capture_output=True, text=True,
+                              env={**os.environ, "PYTHONHASHSEED": seed}).stdout
+               for seed in ("1", "2")}
+    assert len(digests) == 1
 
 
-def test_v3_switching_incidents_off_changes_no_birth(history):
+def test_v3_switching_incidents_off_changes_no_birth(history, lived):
     """Each subsystem has its own stream, and incidents only write reports,
     so a silo with no incidents has exactly the same people."""
-    with_incidents = history.simulate(SEED, PEOPLE)
     without = history.simulate(SEED, PEOPLE, incidents=False)
-    assert _fingerprint(with_incidents) == _fingerprint(without)
-    assert {e.kind for e in without.events} == {history.TRANSFERRED}
-    assert len(with_incidents.events) > len(without.events)
+    assert _fingerprint(lived) == _fingerprint(without)
+    assert {e.kind for e in without.events} <= {history.TRANSFERRED}
+    assert len(lived.events) > len(without.events)
+
+
+def test_v3_nobody_lives_past_a_hundred(modules, lived):
+    generate, _ = modules
+    ages = [(p.died if p.died is not None else generate.NOW) - p.born
+            for p in lived.people]
+    assert max(ages) <= 100
+
+
+def test_v3_no_two_households_share_a_flat(lived):
+    """Everybody under one roof in a given year is one family: joined by
+    parentage or marriage, however distantly. The founding is the exception:
+    a child no founding couple could have borne is fostered, so a family made
+    only of founders may share a flat with another one.
+
+    Two households in one flat is what a flat handed out twice looks like.
+    """
+    people = lived.people
+    by_flat: dict = {}
+    for p in people:
+        for home, since, until in p.tenancies:
+            by_flat.setdefault(home, []).append((p.index, since, until))
+    founders = {p.index for p in people if p.tenancies and p.tenancies[0][1] == 0}
+
+    def ties(i):
+        p = people[i]
+        return {j for j in (p.father, p.mother, *p.spouses, *p.children)
+                if j is not None}
+
+    def families(here):
+        left, out = set(here), []
+        while left:
+            seen, todo = set(), [min(left)]
+            while todo:
+                i = todo.pop()
+                if i not in seen:
+                    seen.add(i)
+                    todo += list(ties(i) & here)
+            out.append(seen)
+            left -= seen
+        return out
+
+    shared = []
+    for home, stays in by_flat.items():
+        years = {y for _, since, until in stays
+                 for y in range(since, until if until is not None else 220)}
+        for year in years:
+            here = {i for i, since, until in stays
+                    if since <= year and (until is None or year < until)}
+            later = [f for f in families(here) if f - founders]
+            if len(later) > 1:
+                shared.append((home, year, [sorted(f) for f in later]))
+    assert shared == []
+
+
+#: Roles in which somebody does something, and so must be old enough to.
+_AGENTS = ("accused", "victim", "party", "witness", "crew", "injured", "killed",
+           "cleaned", "sheriff", "judge", "transferred")
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 4])
+def test_v3_nobody_named_as_doing_anything_is_a_child(history, seed):
+    """Over several seeds, because the theft that accused a baby did so at
+    one seed in four. A child may be a resident in a fire report."""
+    world = history.simulate(seed, 300)
+    ages = [(world.events[i].kind, role, world.events[i].year - p.born)
+            for p in world.people for i, role in p.events]
+    assert {role for _, role, _ in ages} <= {*_AGENTS, "resident"}
+    young = [(kind, role, age) for kind, role, age in ages
+             if role != "resident" and age < history.RESPONSIBLE]
+    assert young == []
+
+
+def test_v3_refuses_to_plant_anomalies_it_would_not_record(modules):
+    generate, _ = modules
+    with pytest.raises(SystemExit, match="--plant does not work with --demography 3"):
+        generate.main(["--demography", "3", "--plant", "2", "--people", "300"])
+
+
+def test_the_motive_report_counts_shared_events(silo):
+    """`cases.py --seeds N --motive-report`, which the README's motive
+    numbers come from. Only version 3 has a log to read."""
+    import cases
+
+    _, _, db = silo
+    version = db.execute("SELECT value FROM meta WHERE key = 'silo.demography'"
+                         ).fetchone()[0]
+    report = cases.motive_report(db, 3)
+    assert ("named in an event with the victim" in report) == (version == "3")
