@@ -36,11 +36,23 @@ alibi - and `generate` refuses a case where two survive, naming them. Then
 reachable before the deadline, and the deadline is set from it. No Golden
 Age author could run either check.
 
+## Two lie shapes
+
+The duty list is the first: the killer is on it, and the gate log says
+where they really were. The second turns on presence (`libpresence`): the
+killer tells the deputy they were home asleep at the hour of death, and
+either their own shift had them at work - their department's rota says so
+- or, off shift, the gate log does. Every innocent's alibi has to agree
+with their shift: the night shift was on post, the rest were home. The
+shape is the seed's parity, the way SimSilo decides night work by
+`id % 100` - no draw, so adding it moved no odd seed's case, seed 7's
+included - and a circle the second shape cannot alibi honestly (somebody
+off shift with no home to have been in) falls back to the first.
+
 ## What version one is not
 
-One lie shape, alibis by the duty list or a neighbour's note. Documents
-from templates with holes, not prose anybody would call writing. Nobody is
-ever out, because the corpus has no clock. And the circle is small - three
+Documents from templates with holes, not prose anybody would call
+writing. And the circle is small - three
 to eight - so "accuse the spouse" is right about one time in six, which
 `--seeds` measures and prints beside everything else, because a generator
 that made the spouse guilty half the time would be a generator of one
@@ -66,6 +78,7 @@ import schema
 
 import buildif
 import libplan
+import libpresence
 import libworld
 from libworld import Rule, Thing, World
 
@@ -94,12 +107,52 @@ MOTIVES: dict[str, str] = {
 #: How a clue got into the world. `roster` and `note` are alibis; `log` breaks
 #: one; `notice` and `file` are the premise and the motives.
 NOTICE, FILE, ROSTER, LOG, NOTE = "notice", "file", "roster", "log", "note"
+#: The presence shape's two: what the killer told the deputy, and the rota
+#: that says where their shift had them.
+STATEMENT, ROTA = "statement", "rota"
 
 #: Where each kind of document lies. A department name, or `RING` for the
-#: ring of the flat the document is about.
+#: ring of the flat the document is about. A rota lies in the department
+#: whose rota it is.
 RING = "\x00ring"
 PLACES: dict[str, str] = {NOTICE: "Cafeteria", FILE: "Judicial",
-                          ROSTER: "Sheriff's Office", LOG: "IT", NOTE: RING}
+                          ROSTER: "Sheriff's Office", LOG: "IT", NOTE: RING,
+                          STATEMENT: "Sheriff's Office"}
+
+#: The lie shapes, chosen by `seed % len(SHAPES)`: a claim to have been home
+#: broken by a shift, and the duty list broken by the gate log. That order,
+#: so the odd seeds - 7, the one on the card, among them - keep the case
+#: they always had.
+ON_DUTY, AT_HOME = "duty list", "home"
+SHAPES = (AT_HOME, ON_DUTY)
+
+#: The hour the gate log puts the killer on the stair, which is the hour of
+#: death the presence shape holds every alibi against.
+HOUR_OF_DEATH = 3
+
+#: What the killer says when the door opens, by what gave them away.
+GIVEAWAY = {LOG: "The gate log. I thought nobody read the gate log.",
+            ROTA: "The rota. I said I was home, and the rota had me on shift."}
+
+#: Where an alibi can put somebody. Strings, never None, so that "no claim"
+#: and "home" cannot be mistaken for each other.
+POST, HOME = "post", "home"
+
+#: The night shift, which the duty list covers hour by hour.
+NIGHT = libworld.on_duty(HOUR_OF_DEATH)
+NIGHT_HOURS: tuple[int, ...] = tuple(
+    (libworld.SHIFT_STARTS[NIGHT] + i) % 24 for i in range(libworld.SHIFT_HOURS))
+
+
+@dataclass(frozen=True)
+class Claim:
+    """What an alibi says: somebody was `where` for every one of `hours`.
+    The hours are the document's own - the duty list covers the night
+    shift, a note and a statement only the hour of death - and
+    `_check_schedule` holds each of them against `libpresence`."""
+
+    where: str
+    hours: tuple[int, ...]
 
 #: The deadline, in turns, as a multiple of the walkthrough the planner
 #: found. Three is generous; one would be a speedrun.
@@ -122,6 +175,16 @@ class Suspect:
     how: str                 # a key of MOTIVES
     flat: str | None         # `2 600 A`, or None if unhoused
     floor: int | None
+    #: `shift_is` and `works_in`, which the presence shape reads.
+    shift: str | None = None
+    department: str | None = None
+
+    @property
+    def shift_number(self) -> int | None:
+        """The shift as `C_SHIFT` numbers it, or None."""
+        if self.shift in libpresence.SHIFTS:
+            return libpresence.SHIFTS.index(self.shift)
+        return None
 
 
 @dataclass
@@ -134,6 +197,10 @@ class Clue:
     #: Who this clue alibis, if anyone, and who it accuses.
     alibis: str | None = None
     accuses: str | None = None
+    #: What an alibi of the presence shape claims, hour by hour. None is
+    #: no claim held to the schedule - the duty-list shape's, which puts a
+    #: name on the list whatever their shift.
+    claim: Claim | None = None
 
 
 @dataclass
@@ -151,6 +218,9 @@ class Case:
     walkthrough: list[str] = field(default_factory=list)
     #: Turns before the file closes.
     deadline: int = 0
+    #: Which lie, one of `SHAPES`, and the document that breaks it.
+    shape: str = ON_DUTY
+    breaker: str = LOG
 
     def survivors(self) -> set[str]:
         """Who the clues do not eliminate. Read the way a player reads them:
@@ -171,6 +241,7 @@ class Case:
         documents = [c for c in self.clues if c.text]
         lines.append(f"  the clues ({len(documents)}):")
         lines.extend(f"    {c.word:8} in {c.place:20} {c.text}" for c in documents)
+        lines.append(f"  the lie: {self.shape}, broken by the {self.breaker}")
         lines.append(f"  survivors after every clue: "
                      f"{', '.join(sorted(self.survivors()))}")
         lines.append(f"  walkthrough: {len(self.walkthrough)} commands, "
@@ -264,9 +335,12 @@ def _circle(db: sqlite3.Connection, rng: Random, victim: str,
 
 def _suspect(db: sqlite3.Connection, name: str, how: str) -> Suspect:
     flat = _flat(db, name)
+    shift, department = db.execute(
+        "SELECT shift, department FROM person WHERE source = ? AND name = ?",
+        (schema.SOURCE, name)).fetchone() or (None, None)
     if flat is None:
-        return Suspect(name, how, None, None)
-    return Suspect(name, how, flat[0], flat[1])
+        return Suspect(name, how, None, None, shift, department)
+    return Suspect(name, how, flat[0], flat[1], shift, department)
 
 
 # --- making the case --------------------------------------------------------------
@@ -285,15 +359,25 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
         circle = _circle(db, rng, name, department, shift)
         if len(circle) < MIN_CIRCLE:
             continue
-        housed = [s for s in circle if s.flat is not None]
+        # Accused at their own door, so the door has to mean them: a flat
+        # two suspects share names one of them, and an accusation at it
+        # could not say which was meant.
+        housed = [s for s in circle if s.flat is not None
+                  and _door_names(circle).get(s.flat) == s.name]
         if not housed:
             continue
-        killer = rng.choice(housed)          # accused at their own door
+        killer = rng.choice(housed)
         floor = int(address.split()[0])
         case = Case(seed=seed, victim=name, victim_flat=address,
                     victim_floor=floor, department=department, shift=shift,
                     day=rng.randint(2, 28), circle=circle, killer=killer.name)
-        _write_clues(rng, case)
+        # No draw decides the shape, so a seed the first shape made is
+        # made the same way it always was.
+        if SHAPES[seed % len(SHAPES)] == AT_HOME and _alibied_by_shift(case):
+            _write_presence_clues(rng, case)
+            _check_schedule(case)
+        else:
+            _write_clues(rng, case)
         survivors = case.survivors()
         if survivors != {killer.name}:
             raise Unfair(f"the clues leave {', '.join(sorted(survivors))} "
@@ -302,25 +386,180 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
     raise Unfair(f"no death this year has a circle of {MIN_CIRCLE}")
 
 
-def _write_clues(rng: Random, case: Case) -> None:
-    """The documents. Every innocent gets one alibi - the duty list or a
-    neighbour's note, by the seed - and the killer gets the lie and the
-    log that breaks it. `survivors` is what checks this did what it says."""
-    victim = case.victim
-    circle = case.circle
-    killer = next(s for s in circle if s.name == case.killer)
+def _door_names(circle: list[Suspect]) -> dict[str, str | None]:
+    """Flat -> the one suspect its door names, or None where several
+    suspects share it. A household is one door and one subject on it, so
+    two suspects under one roof - housemates, two Gordons at `78 600 A` -
+    leave a door that cannot be the accusation of either: the generator
+    does not make either of them the killer, and the door keeps the
+    household's own first-named tenant rather than naming one at random.
+    """
+    names: dict[str, str | None] = {}
+    for s in circle:
+        if s.flat is not None:
+            names[s.flat] = None if s.flat in names else s.name
+    return names
 
+
+def _write_premise(case: Case) -> None:
+    """The death notice and the Judicial file, which every shape has."""
+    victim = case.victim
     case.clues.append(Clue(
         NOTICE, "notice",
         f"Death notice, {case.day}th. {victim}, {case.department}, {case.shift}, "
         f"of {case.victim_flat}: found at 0500, natural causes per Judicial. "
         f"The door was not forced.", victim, PLACES[NOTICE]))
 
-    quarrels = "; ".join(f"{s.name} {MOTIVES[s.how]}" for s in circle)
+    quarrels = "; ".join(f"{s.name} {MOTIVES[s.how]}" for s in case.circle)
     case.clues.append(Clue(
         FILE, "file",
         f"Judicial file on {victim}, persons of interest: {quarrels}.",
         victim, PLACES[FILE]))
+
+
+def _at_the_hour(s: Suspect) -> str | None:
+    """Where the rota put `s` at the hour of death: `POST`, `HOME`, or
+    None for anywhere else. The writer's guide; `_check_schedule` does not
+    use it."""
+    found = libpresence.scheduled(s.shift_number, HOUR_OF_DEATH)
+    if found == libpresence.WORK:
+        return POST
+    return HOME if found is None else None
+
+
+def _alibied_by_shift(case: Case) -> bool:
+    """Whether every innocent has an alibi their own shift agrees with:
+    on post if it was their shift, at home if it was not - which needs a
+    home. The killer needs one too, to claim to have been in it."""
+    return all(s.flat is not None or (
+        s.name != case.killer and _at_the_hour(s) == POST)
+        for s in case.circle)
+
+
+def _write_presence_clues(rng: Random, case: Case) -> None:
+    """The second shape. The killer told the deputy they were home asleep;
+    the night shift was on the duty list and everybody else was home, by a
+    neighbour's note - each alibi the one their shift allows. What breaks
+    the killer's is their own department's rota, if the hour was their
+    shift, and the gate log if it was not."""
+    killer = next(s for s in case.circle if s.name == case.killer)
+    night = libworld.on_duty(HOUR_OF_DEATH)
+    start = libworld.SHIFT_STARTS[night]
+    hours = (f"{start:02d}00 to "
+             f"{(start + libworld.SHIFT_HOURS) % 24:02d}00")
+    case.shape = AT_HOME
+    _write_premise(case)
+
+    case.clues.append(Clue(
+        STATEMENT, "statement",
+        f"Statement to the deputy, the {case.day + 1}th. {killer.name} of "
+        f"{killer.flat} says they were home asleep at 0300 on the night of "
+        f"the {case.day}th and heard nothing.",
+        killer.name, PLACES[STATEMENT], alibis=killer.name,
+        claim=Claim(HOME, (HOUR_OF_DEATH,))))
+
+    innocents = [s for s in case.circle if s.name != killer.name]
+    on_duty = [s.name for s in innocents if _at_the_hour(s) == POST]
+    rng.shuffle(on_duty)
+    if on_duty:
+        case.clues.append(Clue(
+            ROSTER, "roster",
+            f"Duty list, night of the {case.day}th, all departments. Logged "
+            f"on post from {hours}: {', '.join(on_duty)}. Signed by the "
+            f"dispatcher.", None, PLACES[ROSTER]))
+        case.clues.extend(Clue(ROSTER, "duty", "", None, PLACES[ROSTER],
+                               alibis=n, claim=Claim(POST, NIGHT_HOURS))
+                          for n in on_duty)
+
+    if _at_the_hour(killer) == POST:
+        assert killer.department is not None
+        rostered = sorted(s.name for s in case.circle
+                          if s.department == killer.department
+                          and _at_the_hour(s) == POST)
+        # Who the rota contradicts is worked out, not written down: everyone
+        # it puts on shift who claims to have been home.
+        home = {c.alibis for c in case.clues
+                if c.claim is not None and c.claim.where == HOME}
+        caught = [n for n in rostered if n in home]
+        if caught != [killer.name]:
+            raise Unfair(f"the rota contradicts {caught}, not the killer alone")
+        case.breaker = ROTA
+        case.clues.append(Clue(
+            ROTA, "rota",
+            f"Rota, {killer.department}, {libpresence.SHIFTS[night]}, week "
+            f"of the {case.day}th. On shift {hours}: {', '.join(rostered)}.",
+            killer.name, killer.department, accuses=killer.name))
+    else:
+        case.clues.append(Clue(
+            LOG, "log",
+            f"Stair gate log, Level {case.victim_floor}, night of the "
+            f"{case.day}th. 0310: {killer.name}, through, down. No return "
+            f"logged before 0600.",
+            killer.name, PLACES[LOG], accuses=killer.name))
+
+    noted = [s for s in innocents if _at_the_hour(s) == HOME]
+    for index, s in enumerate(noted):
+        assert s.flat is not None and s.floor is not None
+        case.clues.append(Clue(
+            NOTE, f"note{index + 1}",
+            f"A note in a neighbour's hand: {s.name} of {s.flat} was home at "
+            f"three in the morning on the {case.day + 1}th - the light was on "
+            f"and the door shut. Signed, the household next along.",
+            s.name, f"Ring {s.floor}", alibis=s.name,
+            claim=Claim(HOME, (HOUR_OF_DEATH,))))
+
+
+def schedule_says(shift: int | None, hour: int) -> str | None:
+    """Where `libpresence` puts somebody on `shift` at `hour`, as a claim
+    would say it: `POST`, `HOME`, or None when it cannot say - the
+    Cafeteria, or an hour errands are run and a hash decides."""
+    found = libpresence.scheduled(shift, hour)
+    if found == libpresence.WORK:
+        return POST
+    if found is not None or libpresence.away_mask(hour) & libpresence.ERRANDS:
+        return None
+    return HOME
+
+
+def contradicted(case: Case, clue: Clue) -> list[int]:
+    """The hours of `clue`'s claim its person's shift does not bear out."""
+    assert clue.claim is not None and clue.alibis is not None
+    s = next(s for s in case.circle if s.name == clue.alibis)
+    return [h for h in clue.claim.hours
+            if schedule_says(s.shift_number, h) != clue.claim.where]
+
+
+def _check_schedule(case: Case) -> None:
+    """The presence shape's half of the proof. Every innocent's alibi is
+    where `libpresence` puts them for every hour it claims, and the
+    killer's is not - by their shift, or by the gate log. `survivors` then
+    reads the clues as before; this is what makes them true to the corpus.
+    Read off `libpresence` directly, not the writer's `_at_the_hour`, so
+    the writer cannot pass its own exam."""
+    logged = {c.accuses for c in case.clues if c.kind == LOG}
+    for clue in case.clues:
+        if clue.alibis is None:
+            continue
+        if clue.claim is None:
+            raise Unfair(f"{clue.alibis}'s alibi claims nothing the schedule "
+                         f"can be held to")
+        wrong = contradicted(case, clue)
+        if clue.alibis == case.killer:
+            if not wrong and clue.alibis not in logged:
+                raise Unfair(f"{clue.alibis}'s lie is true to their shift "
+                             f"and nothing else breaks it")
+        elif wrong:
+            raise Unfair(f"{clue.alibis}'s alibi is not where their shift "
+                         f"had them at {wrong[0]:02d}00")
+
+
+def _write_clues(rng: Random, case: Case) -> None:
+    """The documents. Every innocent gets one alibi - the duty list or a
+    neighbour's note, by the seed - and the killer gets the lie and the
+    log that breaks it. `survivors` is what checks this did what it says."""
+    circle = case.circle
+    killer = next(s for s in circle if s.name == case.killer)
+    _write_premise(case)
 
     on_duty = [killer.name]
     noted: list[Suspect] = []
@@ -370,12 +609,13 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
     world = buildworld.build(db, buildworld.ALL, seeded=False)
     rooms = {room.name: i for i, room in enumerate(world.rooms)}
 
-    # Every suspect answers at their own door, so that the door is who is
-    # accused - the first-named tenant otherwise.
-    subjects = {s.flat: s.name for s in case.circle if s.flat is not None}
+    # Every suspect alone behind a door answers at it, so that the door is
+    # who is accused - the first-named tenant otherwise, which is also what
+    # a door two suspects share keeps (see `_door_names`).
+    subjects = _door_names(case.circle)
     for door in world.doors:
         title = _door_flat(world, door)
-        if title in subjects:
+        if title is not None and subjects.get(title) is not None:
             door.subject = subjects[title]
 
     # The goal is met in order, so the clues go into it by how far down the
@@ -407,8 +647,8 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
 
     world.culprit = case.killer
     world.win_text = (f"There is a long silence at the door of {case.killer}. "
-                      f"Then: 'The gate log. I thought nobody read the gate "
-                      f"log.' The deputy is already on the stair.")
+                      f"Then: '{GIVEAWAY[case.breaker]}' The deputy is "
+                      f"already on the stair.")
     world.lose_text = ("The door of the accused stays shut, and the deputy "
                        "looks at his boots. One accusation is what the Pact "
                        "allows, and it was the wrong one.")

@@ -233,6 +233,53 @@ C_TURN = 9      # the clock stands at `arg` or above: `arg` turns taken, up to 6
 C_LOGGED = 10   # the archive's log holds `arg` questions or more, this game or before
 C_SEALED = 11   # topic `arg` is sealed at the archive
 C_ALTERED = 12  # topic `arg` is served altered at the archive
+C_SHIFT = 13    # shift `arg` is on duty now: 0 First, 1 Second, 2 Third
+
+#: Time of day, read off the clock rather than kept beside it. A turn is a
+#: quarter of an hour, so a shift is 32 turns and a day 96: seed 7's
+#: walkthrough of 132 commands sees four shift changes, which is what makes
+#: a household sometimes out when its door is knocked on. A power of two,
+#: because the device turns turns into hours with two shifts right.
+TURNS_PER_HOUR = 4
+#: Turns in a day, after which the shifts come round again.
+DAY = 24 * TURNS_PER_HOUR
+#: The hour on the clock at turn zero: First Shift coming on.
+START_HOUR = 6
+#: The hour each shift comes on duty, in `C_SHIFT` order, and how long it
+#: lasts. The corpus has three shifts and `shift_is` says whose is whose;
+#: the night one is 2200 to 0600, which is what the duty list always said.
+SHIFT_STARTS: tuple[int, ...] = (6, 14, 22)
+SHIFT_HOURS = 8
+
+
+#: Where the device's clock stops. Time of day stops with it: 65,535 turns
+#: is 682 days of quarter hours, and the hour on the wall stays where it
+#: was. `hour_of` and `day_of` stop there too. `explore(cycle=True)` does
+#: not - it keeps only the turn modulo the day once past the last deadline,
+#: so it cannot know when 65,535 arrives - and the difference needs a game
+#: 65,535 commands long to show.
+CLOCK_TOP = 0xFFFF
+
+
+def hour_of(turn: int) -> int:
+    """The hour on the silo's clock after `turn` turns, 0 to 23."""
+    return (START_HOUR + min(turn, CLOCK_TOP) // TURNS_PER_HOUR) % 24
+
+
+def day_of(turn: int) -> int:
+    """Whole days since midnight before the game opened."""
+    return (START_HOUR * TURNS_PER_HOUR + min(turn, CLOCK_TOP)) // DAY
+
+
+def on_duty(hour: int) -> int:
+    """The shift working at `hour`, as `C_SHIFT` numbers them."""
+    return next(index for index, start in enumerate(SHIFT_STARTS)
+                if (hour - start) % 24 < SHIFT_HOURS)
+
+
+def shift_of(turn: int) -> int:
+    """The shift on duty after `turn` turns."""
+    return on_duty(hour_of(turn))
 
 #: Action opcodes. `A_MOVE` and `A_SEND` take two bytes because each names
 #: something and a destination; everything else takes one.
@@ -256,7 +303,8 @@ A_TRUTH = 11    # serve topic `arg` as written
 CONDITION_NAMES = {C_AT: "AT", C_HAVE: "HAVE", C_HERE: "HERE", C_FLAG: "FLAG",
                    C_NFLAG: "NFLAG", C_CARRYING: "CARRYING", C_ASKED: "ASKED",
                    C_HEAT: "HEAT", C_WITH: "WITH", C_TURN: "TURN",
-                   C_LOGGED: "LOGGED", C_SEALED: "SEALED", C_ALTERED: "ALTERED"}
+                   C_LOGGED: "LOGGED", C_SEALED: "SEALED", C_ALTERED: "ALTERED",
+                   C_SHIFT: "SHIFT"}
 ACTION_NAMES = {A_SET: "SET", A_CLEAR: "CLEAR", A_PRINT: "PRINT",
                 A_GOTO: "GOTO", A_MOVE: "MOVE", A_HEAT: "HEAT",
                 A_COOL: "COOL", A_SEND: "SEND", A_SEAL: "SEAL",
@@ -753,6 +801,9 @@ class World:
             # a rule that can never fire, and `dead_rules` would not see it.
             raise ValueError(f"{where}: TURN {arg}, and the clock counts "
                              f"from 1 to 65535")
+        if name == "SHIFT" and not 0 <= arg < len(SHIFT_STARTS):
+            raise ValueError(f"{where}: SHIFT {arg}, and the silo works "
+                             f"{len(SHIFT_STARTS)} shifts, from 0")
         if name == "LOGGED" and not 1 <= arg <= 255:
             raise ValueError(f"{where}: LOGGED {arg}, and the log is counted "
                              f"from 1 to 255")
@@ -894,14 +945,15 @@ class World:
             return arg in flags
         if op == C_CARRYING:
             return len(held) >= arg
-        # `C_NFLAG`, and `C_ASKED`, `C_HEAT`, `C_WITH`, `C_TURN` and
-        # `C_LOGGED` with it. The fall-through is not laziness about the five
+        # `C_NFLAG`, and `C_ASKED`, `C_HEAT`, `C_WITH`, `C_TURN`, `C_SHIFT`
+        # and `C_LOGGED` with it. The fall-through is not laziness about the
         # new ones: this analysis is a ceiling and every one of them is
         # something a player can bring about by typing - any topic can be
         # raised, attention only climbs when it is, a person stands in a room,
-        # the clock reaches any deadline given enough `LOOK`s, and the log
-        # grows with every question. Answering `True` keeps the error
-        # pointing upward, which is the property `reach` rests on.
+        # the clock reaches any deadline given enough `LOOK`s, every shift
+        # comes round within a day of them, and the log grows with every
+        # question. Answering `True` keeps the error pointing upward, which
+        # is the property `reach` rests on.
         #
         # `explore` is where these are decided exactly, at the cost of an
         # actual state search. The two are not rivals: this one is total and
@@ -947,7 +999,8 @@ class World:
                 f"{len(got.held)} can ever be picked up")
     # --- fair play, as a build-time question ----------------------------------
 
-    def explore(self, max_states: int = 200_000) -> Search:
+    def explore(self, max_states: int = 200_000,
+                horizon: int | None = None, cycle: bool = False) -> Search:
         """Every state a player can reach, and the shortest way to each.
 
         `reachable` walks the map. This walks the *game*: a state is where the
@@ -991,9 +1044,36 @@ class World:
         count that does not move. A world with a deadline at turn N multiplies
         its space by about N, which is the price of asking whether the goal
         can be reached *in time* rather than at all.
+
+        ## Shifts, which a clamp cannot hold
+
+        `C_SHIFT` reads a cycle, and a cycle has no point above which the
+        world is blind. Two ways to model it were measured on
+        `worlds_mystery` with Walk keeping First Shift in IT
+        (`tools/shiftcost.py`), against 92,064 states in 2.3s without:
+
+            the cycle as state     past 2,500,000 states at 116s, refused;
+                                   about 92,064 x 96 if it finished
+            horizon 8 turns           11,066 states in 0.3s
+            horizon 24 turns       1,018,960 states in 70s
+            horizon 32 turns       1,755,472 states in 114s
+
+        So the default is the second: `reach` stays the ceiling it already
+        is - every shift comes round, so `C_SHIFT` never makes a rule dead -
+        and the exact search is bounded at `horizon` turns, one shift if a
+        shift-reading world names none. Inside the horizon it is exact; the
+        `Search` it returns records the cut in `cut_at`, so its `solve`'s
+        `None` and everything `unseen` lists mean "not within `horizon`
+        turns" and nothing stronger - `Search.unreached` is the phrase, and
+        `buildif.fair_play` reports it. `libplan` is the instrument past that: it steps,
+        and stepping a cycle costs nothing. `cycle=True` asks for the first
+        anyway - the clock counting round the day past the last deadline,
+        exact and complete, for a world small enough to pay 96 times over.
         """
+        if horizon is None and not cycle and self.reads_shift():
+            horizon = SHIFT_HOURS * TURNS_PER_HOUR
         cap = self._heat_cap()
-        clock_cap = self._clock_cap()
+        clock_cap = self._clock(horizon)
         log_cap = self._logged_cap()
         start = _State(
             here=self.start, at_terminal=False,
@@ -1027,8 +1107,12 @@ class World:
         parents: dict[_State, tuple[_State, str] | None] = {start: None}
         order: list[_State] = [start]
         queue = [start]
+        cut_at: int | None = None
         while queue:
             state = queue.pop(0)
+            if horizon is not None and state.turn >= horizon:
+                cut_at = horizon         # the edge of the bounded search
+                continue
             for command, successor in self._moves(state, cap, seen_msgs,
                                                   spoken, clock_cap, log_cap,
                                                   settled):
@@ -1044,7 +1128,7 @@ class World:
                 queue.append(successor)
 
         return Search(world=self, parents=parents, states=order,
-                      printed=seen_msgs, spoken=spoken)
+                      printed=seen_msgs, spoken=spoken, cut_at=cut_at)
 
     # --- the exact model, one command at a time ---------------------------------
 
@@ -1066,7 +1150,7 @@ class World:
             turn=-1,
             sealed=tuple(int(t.starts_sealed) for t in self.topics),
             altered=(0,) * len(self.topics))
-        return self._settle(state, self._heat_cap(), set(), self._clock_cap())
+        return self._settle(state, self._heat_cap(), set(), self._clock())
 
     def step(self, state: _State, command: str) -> _State | None:
         """The state after `command`, or None if it is not a legal turn here.
@@ -1078,7 +1162,7 @@ class World:
         `leave`, `accuse jahns`, `look`.
         """
         moves = dict(self._moves(state, self._heat_cap(), set(), set(),
-                                 self._clock_cap(), self._logged_cap()))
+                                 self._clock(), self._logged_cap()))
         return moves.get(command)
 
     def satisfied(self, state: _State, conditions: list[tuple[int, int]]) -> bool:
@@ -1136,6 +1220,20 @@ class World:
         deadlines += [arg for op, arg in self.goal if op == C_TURN]
         return max(deadlines, default=0)
 
+    def reads_shift(self) -> bool:
+        """Whether any rule or the goal reads the time of day."""
+        return any(op == C_SHIFT for rule in self.rules for op, _ in rule.when) \
+            or any(op == C_SHIFT for op, _ in self.goal)
+
+    def _clock(self, horizon: int | None = None) -> _Clock:
+        """How the search counts turns: clamped at the last deadline, and
+        past it either round the day or, with a `horizon`, exactly up to
+        that and no further. See `explore` on why there are two."""
+        cap = self._clock_cap()
+        if horizon is not None:
+            return _Clock(max(cap, horizon), 0)
+        return _Clock(cap, DAY if self.reads_shift() else 0)
+
     def _logged_cap(self) -> int:
         """The most questions any condition counts; the log stops there.
 
@@ -1151,7 +1249,7 @@ class World:
         return max(counts, default=0)
 
     def _moves(self, state: _State, cap: int, printed: set[int],
-               spoken: set[int], clock_cap: int = 0, log_cap: int = 0,
+               spoken: set[int], clock_cap: _Clock | None = None, log_cap: int = 0,
                settled: dict[_State, _State] | None = None
                ) -> list[tuple[str, _State]]:
         """Every command that is legal here, and where it leads.
@@ -1243,7 +1341,7 @@ class World:
         return None
 
     def _settle(self, state: _State, cap: int,
-                printed: set[int], clock_cap: int = 0) -> _State:
+                printed: set[int], clock_cap: _Clock | None = None) -> _State:
         """One pass of the rule table, which is what a turn actually costs.
 
         The clock reads as the number of commands already taken: the opening
@@ -1254,7 +1352,8 @@ class World:
         this returns, and a tick after the pass would have the goal seeing
         one turn more than the rules did. `test_clock.py` holds the two to it.
         """
-        state = state._replace(turn=min(clock_cap, state.turn + 1))
+        clock = clock_cap or _Clock()
+        state = state._replace(turn=clock.tick(state.turn))
         for number, rule in enumerate(self.rules):
             if rule.once and state.fired[number]:
                 continue
@@ -1286,6 +1385,11 @@ class World:
             return state.pwhere[arg] == state.here
         if op == C_TURN:
             return state.turn >= arg
+        if op == C_SHIFT:
+            # Exact whichever way the clock is counted: clamped turns are
+            # only ever clamped in a world that reads no shift, and a
+            # wrapped one keeps its remainder modulo the day.
+            return shift_of(state.turn) == arg
         if op == C_LOGGED:
             return state.logged >= arg
         if op == C_SEALED:
@@ -1322,6 +1426,23 @@ class World:
         if op == A_TRUTH:
             return state._replace(altered=_set(state.altered, arg, 0))
         raise ValueError(f"no action {op}")
+
+
+class _Clock(NamedTuple):
+    """How the model's clock ticks: up to `cap` exactly, and past it either
+    stopped, or - with a `cycle` - round the day, keeping the turn's
+    remainder so that a shift reads the same as it would unclamped."""
+
+    cap: int = 0
+    cycle: int = 0
+
+    def tick(self, turn: int) -> int:
+        turn += 1
+        if turn <= self.cap:
+            return turn
+        if not self.cycle:
+            return self.cap
+        return self.cap + (turn - self.cap) % self.cycle
 
 
 class _State(NamedTuple):
@@ -1370,13 +1491,27 @@ class Search:
     printed: set[int]
     #: Line indices some reachable state speaks.
     spoken: set[int]
+    #: The horizon the search stopped at, if it stopped any state there.
+    #: None means it ran out of states on its own and every answer below is
+    #: exact; a number means "not reached" is only "not within this many
+    #: turns", and `unreached` says it that way.
+    cut_at: int | None = None
+
+    @property
+    def unreached(self) -> str:
+        """How to say "not found": unreachable, or not within the horizon."""
+        if self.cut_at is None:
+            return "unreachable"
+        return f"not reached within {self.cut_at} turns"
 
     def solve(self) -> list[str] | None:
         """The shortest sequence of commands that satisfies the goal.
 
         `None` means the goal is unreachable, which is the bug this exists to
-        find: a game that looks finished, plays for an hour and cannot be won.
-        A world with no goal is not solvable-or-not, so it returns `[]`.
+        find: a game that looks finished, plays for an hour and cannot be won
+        - when `cut_at` is None. When a horizon cut the search it means only
+        that no walkthrough finishes within `cut_at` turns; `unreached` says
+        which. A world with no goal is not solvable-or-not, so it returns `[]`.
         """
         if not self.world.goal:
             return []
@@ -1401,6 +1536,11 @@ class Search:
         The practical fair-play bug is not an unwinnable game - that one gets
         noticed. It is a clue behind a door that never opens, which reads to
         the player as the author having been unfair when they were only wrong.
+
+        With `cut_at` set, "no reachable state" is "no state within `cut_at`
+        turns": a rule on a shift that has not come round yet is listed here
+        and is not dead. `unreached` is the word for it, and `dead_rules` is
+        the check that can call a rule dead.
         """
         world = self.world
         visited = {s.here for s in self.states}

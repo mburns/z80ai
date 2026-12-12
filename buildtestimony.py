@@ -19,6 +19,7 @@ or two on the graph and never a guess.
 
 from __future__ import annotations
 
+import libpresence
 import libtestimony
 from libagon import MOS_OUTCHAR
 from libez80 import EZ80Builder
@@ -38,6 +39,166 @@ def emit_cells(b: EZ80Builder) -> None:
         b.ds24(1)
     b.label("TS_LEFT")
     b.db(0)
+    # Presence: the household's flat, where the scan of it has got to, and
+    # the three shifts' documents - resolved once, on the first knock that
+    # needs them, and not overlay because the card says the same thing
+    # after a restore.
+    for name in ("PR_HOME", "PR_AT"):
+        b.label(name)
+        b.ds24(1)
+    b.label("PR_READY")
+    b.db(0)
+    b.label("PR_SHDOCS")
+    b.ds24(len(libpresence.SHIFTS))
+
+
+def _emit_presence(b: EZ80Builder, lives_at: int, shift_is: int,
+                   reverse_at: int, num_edges: int, buffer_label: str) -> None:
+    """`PR_AWAY`: carry set when everybody behind `TS_WHO`'s door is out.
+
+    `libpresence.household_out` is the reference. One hop to the flat, the
+    reverse table's run for it - `GW_COUNT`'s shape - and for each member a
+    hop to their shift, which the hour's mask says is away or not, and the
+    errand hash when it says neither. The first member at home ends it.
+    """
+    b.label("PR_AWAY")
+    b.ld_a_mem_label("PR_READY")
+    b.or_a()
+    b.jr_nz("PR_TIME")
+    b.call("PR_SHIFTS")
+    b.label("PR_TIME")
+    b.call("TIMEOFDAY")
+    b.ld_hl_mem_label("TS_WHO")
+    b.ld_mem_label_hl("GW_HERE")
+    b.ld_hl_nn(lives_at)
+    b.ld_mem_label_hl("GW_REL")
+    b.call("TS_FWD_HOP")
+    b.jr_nc("PR_FLAT")
+    b.ld_hl_mem_label("TS_WHO")      # nowhere to live: they are the household
+    b.jp("PR_OUT")
+    b.label("PR_FLAT")
+    b.ld_hl_mem_label("GW_HERE")
+    b.ld_mem_label_hl("PR_HOME")
+    b.ld_hl_nn(reverse_at)
+    b.ld_mem_label_hl("GW_BASE")
+    b.ld_hl_mem_label("PR_HOME")
+    b.ld_mem_label_hl("GW_KEY")
+    b.call("GW_FIND")
+    b.jr_nc("PR_RUN")
+    b.ld_hl_mem_label("TS_WHO")
+    b.jp("PR_OUT")
+    b.label("PR_RUN")
+    b.ld_hl_mem_label("GW_LOW")
+    b.ld_mem_label_hl("PR_AT")
+
+    b.label("PR_LP")
+    b.ld_hl_mem_label("PR_AT")
+    b.ld_de_nn(num_edges)
+    b.or_a()
+    b.sbc_hl_de()
+    b.jr_nc("PR_ALLOUT")             # off the end of the table
+    b.ld_hl_mem_label("PR_AT")
+    b.ld_mem_label_hl("GW_MID")
+    b.ld_hl_nn(reverse_at)           # a member's hop moved all of these
+    b.ld_mem_label_hl("GW_BASE")
+    b.ld_hl_mem_label("PR_HOME")
+    b.ld_mem_label_hl("GW_KEY")
+    b.ld_hl_nn(lives_at)
+    b.ld_mem_label_hl("GW_REL")
+    b.call("GW_FETCH")
+    b.call("GW_SAME")
+    b.jr_nz("PR_ALLOUT")             # the run has ended: nobody was home
+    b.ld_hl_mem_label(buffer_label, 4)
+    b.call("PR_OUT")
+    b.ret_nc()                       # somebody is home
+    b.ld_hl_mem_label("PR_AT")
+    b.inc_hl()
+    b.ld_mem_label_hl("PR_AT")
+    b.jr("PR_LP")
+    b.label("PR_ALLOUT")
+    b.scf()
+    b.ret()
+
+    # PR_OUT: HL a member's document -> carry set when they are out.
+    b.label("PR_OUT")
+    b.ld_mem_label_hl("PR_WHO")
+    b.ld_mem_label_hl("GW_HERE")
+    b.ld_hl_nn(shift_is)
+    b.ld_mem_label_hl("GW_REL")
+    b.call("TS_FWD_HOP")
+    b.ld_c_n(0)
+    b.jr_c("PR_BITS")                # on no shift at all
+    b.ld_ix_label("PR_SHDOCS")
+    b.ld_b_n(len(libpresence.SHIFTS))
+    b.ld_c_n(1)
+    b.label("PR_SH_LP")
+    b.ld_hl_mem_label("GW_HERE")
+    b.ld_de_ixd(0)
+    b.or_a()
+    b.sbc_hl_de()
+    b.jr_z("PR_BITS")
+    b.ld_de_nn(3)
+    b.add_ix_de()
+    b.ld_a_c()
+    b.add_a_a()
+    b.ld_c_a()
+    b.djnz("PR_SH_LP")
+    b.ld_c_n(0)                      # a shift the card calls something else
+    b.label("PR_BITS")               # C: this member's shift, as a bit
+    b.ld_hl_label("PR_HOURS")
+    b.ld_de_nn(0)
+    b.ld_a_mem_label("TD_HOUR")
+    b.ld_e_a()
+    b.add_hl_de()
+    b.ld_a_hl()
+    b.ld_b_a()
+    b.and_c()
+    b.jr_nz("PR_YES")                # at work, or eating at the changeover
+    b.ld_a_b()
+    b.and_n(libpresence.ERRANDS)
+    b.jr_z("PR_NO")                  # nobody runs errands at this hour
+    b.ld_hl_label("PR_WHO")          # who, the day and the hour, in a row
+    b.ld_b_n(5)
+    b.ld_a_n(libpresence.LOT_SEED)
+    b.label("PR_LOT")
+    b.xor_hl_ind()
+    b.rlca()
+    b.rlca()
+    b.rlca()
+    b.add_a_n(libpresence.LOT_ADD)
+    b.inc_hl()
+    b.djnz("PR_LOT")
+    b.cp_n(libpresence.ERRAND_ODDS)
+    b.jr_c("PR_YES")
+    b.label("PR_NO")
+    b.or_a()
+    b.ret()
+    b.label("PR_YES")
+    b.scf()
+    b.ret()
+
+    # PR_SHIFTS: the three shifts' documents, through the name index; a
+    # card without one gets an id no edge points at.
+    b.label("PR_SHIFTS")
+    b.ld_a_n(1)
+    b.ld_mem_label_a("PR_READY")
+    for index in range(len(libpresence.SHIFTS)):
+        b.ld_hl_label(f"PRSHT{index}")
+        b.call("TS_RESOLVE")
+        b.ld_hl_nn(0xFFFFFF)
+        b.jr_c(f"PRSH_SET{index}")
+        b.ld_hl_mem_label(buffer_label, 6)
+        b.label(f"PRSH_SET{index}")
+        b.ld_mem_label_hl("PR_SHDOCS", 3 * index)
+    b.ret()
+
+    b.label("PR_HOURS")
+    for hour in range(24):
+        b.db(libpresence.away_mask(hour))
+    for index, title in enumerate(libpresence.SHIFTS):
+        b.label(f"PRSHT{index}")
+        b.ascii(title)
+        b.db(0)
 
 
 def emit_testimony(b: EZ80Builder, relations: list[str], forward_at: int,
@@ -53,6 +214,7 @@ def emit_testimony(b: EZ80Builder, relations: list[str], forward_at: int,
     paths = libtestimony.resolve(relations)
     reverse_at = forward_at + num_edges * EDGE_SIZE
     works_in = relations.index("works_in") if "works_in" in relations else None
+    presence = "lives_at" in relations and "shift_is" in relations
 
     # --- TS_ENTRY: titles to documents, or the reasons that failed ------------------
     b.label("TS_ENTRY")
@@ -61,6 +223,9 @@ def emit_testimony(b: EZ80Builder, relations: list[str], forward_at: int,
     b.jp_c("TS_NOBODY")              # a household the card has never heard of
     b.ld_hl_mem_label(buffer_label, 6)
     b.ld_mem_label_hl("TS_WHO")
+    if presence:
+        b.call("PR_AWAY")
+        b.jp_c("TS_AWAY")            # the whole household is out
     b.ld_hl_label(whom_buffer)
     b.call("TS_RESOLVE")
     b.jp_c("TS_NONAME")
@@ -82,6 +247,17 @@ def emit_testimony(b: EZ80Builder, relations: list[str], forward_at: int,
     b.call("PRWRAP")
     b.call("PRNL")
     b.jp(turn_label)
+
+    if presence:
+        b.label("TS_AWAY")
+        b.call("PRNL")
+        b.ld_hl_label("MSGTSAWAY")
+        b.call("PRWRAP")
+        b.call("PRNL")
+        b.jp(turn_label)
+        _emit_presence(b, relations.index("lives_at"),
+                       relations.index("shift_is"), reverse_at, num_edges,
+                       buffer_label)
 
     # TS_RESOLVE: HL a NUL-terminated title -> its record in IOBUF, carry on
     # no such name. Length first, because the hash wants a count.
@@ -332,6 +508,7 @@ def emit_testimony(b: EZ80Builder, relations: list[str], forward_at: int,
                         ("MSGTSDEFAULT", libtestimony.DEFAULT_REGISTER),
                         ("MSGTSQ", "? "),
                         ("MSGTSNOBODY", "Nobody answers."),
+                        ("MSGTSAWAY", libpresence.AWAY),
                         ("MSGTSNONAME", "'Never heard the name,' says a voice "
                                         "through the door.")):
         b.label(label)

@@ -2260,20 +2260,63 @@ survivors` reads them the way a player would — a name on the duty list is
 an alibi unless the gate log breaks it, a neighbour's note is an alibi — and
 `generate` refuses a case where two survive. Then `libplan` finds a
 walkthrough on the whole-silo world, so every clue is reachable before the
-accusation, and the deadline is set from it. Over a hundred seeds none was
-refused, the circle averages five, and **the spouse did it 5% of the time**
-— which is the baseline the genre is measured against, and the number that
-would make this a generator of one story if it were fifty.
+accusation, and the deadline is set from it. Over two hundred seeds none
+is refused, the circle averages five, and **the spouse did it 5% of the
+time** — which is the baseline the genre is measured against, and the
+number that would make this a generator of one story if it were fifty.
+
+That "none refused" used to be counted by `generate` alone, and four of the
+first hundred seeds - 15, 21, 39 and 40 - then failed `World.check` when the
+world was built: two suspects under one roof, a door that can name one of
+them, and a killer left without a door. A flat two suspects share is now
+one the killer is never drawn from, because an accusation at that door
+could not say which of them was meant. Twelve of the hundred draw a
+different killer for it, seed 7 not among them.
+
+That is a bias, and it has a tell. A sixth of circles (33 of 200) have two
+suspects under one roof, and those two are never the killer - so the mix
+moved, measured over 200 seeds against what it was:
+
+| the killer was | before | now |
+|---|---:|---:|
+| a neighbour | 50.0% | 44.0% |
+| a colleague | 34.0% | 42.5% |
+| a housemate | 8.0% | 7.0% |
+| the spouse | 6.5% | 5.0% |
+| on the committee | 1.5% | 1.5% |
+
+The spouse's move is noise at this size; the neighbour and the colleague
+are not. A player who notices that two Gordons behind one door are never
+guilty has learned something about the generator rather than the case,
+which a fair-play puzzle should not allow. It is left that way for now,
+because the alternative is a door that resolves to a household and a fair
+way to name one person in it - `ACCUSE` by name at the door, say - and that
+is a change to the accusation, not to the generator.
+
+**A second lie, on presence.** Even seeds draw it: the killer tells the
+deputy they were home asleep at 0300, and either their department's rota
+had them on shift then or the gate log has them on the stair. Every
+innocent's alibi is the one their own `shift_is` allows, for every hour it
+claims - the night shift on the duty list from 2200 to 0600, everyone else
+home at 0300 by a neighbour's note, and never "all night", which would put
+a Second Shift tenant at home at 2200 when the schedule has them eating -
+and `_check_schedule` refuses a case where any claimed hour is not. Over a
+hundred seeds, built: 50 duty-list cases, 35 broken by the gate log, 15 by
+the rota, none refused. The odd seeds are word for word what they were
+once the lone-door fix above was in; against the generator before it,
+seeds 3, 15, 21, 23, 39, 43 and 75 have a different killer. Where anybody is at a given
+hour is `libpresence`, and on the card an `ASK` at a door whose household
+is all out at work, eating or on an errand is answered by a note.
 
 **And it is on the card.** `buildcard.py --case 7` writes `CASE7.bin`, the
-oracle binary carrying the whole silo and the case over `SILO.*` — 412 KB,
+oracle binary carrying the whole silo and the case over `SILO.*` — 413 KB,
 inside SRAM beside the accumulator — and plays its own walkthrough:
 
 | | |
 |---|---:|
 | the walkthrough | 132 commands |
-| instructions | 401,577 — less than one question |
-| card bytes | 1,982 — the start-up reads, and not one for a move or a clue |
+| instructions | 414,538 — less than one question |
+| card bytes | 1,949 — the start-up reads, and not one for a move or a clue |
 | the ending | won |
 
 `tests/transcripts/case7.txt` is that walkthrough as the game said it, 573
