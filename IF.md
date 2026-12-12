@@ -779,8 +779,8 @@ sentence and is impossible because `where[k]` is `CARRIED` *or* a room.
 | | bytes | |
 |---|---:|---:|
 | the search program, no world | 4,842 | |
-| carrying `worlds.silo()` | 15,904 | +11,062 |
-| carrying `worlds_mystery.mystery()` | 19,649 | +14,807 |
+| carrying `worlds.silo()` | 16,506 | +11,664 |
+| carrying `worlds_mystery.mystery()` | 20,251 | +15,409 |
 
 The first delta was 4,434 for as long as this file claimed a world costs the
 oracle binary under 5 KB. Save, restore and the archive's log took it to
@@ -791,7 +791,9 @@ nouns and `HELP` ([below](#a-name-is-a-noun)) took it from about 6 KB to
 9,567: 1.7 KB of resolver, 0.7 KB of manual, half a kilobyte of buffers.
 `GO TO` ([below](#the-stair-costs-time-not-keystrokes)) took it to 11,062:
 the route search, the walk, the stair's table and two bytes a room of
-scratch. That is still the small half, by a factor of three and a half.
+scratch. The casebook ([below](#the-casebook)) added 602 to 11,664: its
+two routines, its messages and a line of manual, and no table for a world
+with no case. That is still the small half, by a factor of three.
 The second is what people, topics, dialogue and the attention counter add
 on top, and most of it is prose rather than code.
 
@@ -1466,6 +1468,66 @@ a trap that sends the player back to the top, the whole of every reply at
 a time: where a journey ends or stops, what stopped it, whom it passed, the
 tie, the refusal. Its slow half explores small worlds round the whole day
 and checks every journey lands in a state found by walking.
+
+## The casebook
+
+```
+> suspects
+Lisa V. Morris:
+- Judicial file: had the water dispute, the one the ring still talks about.
+- Duty list: on post 2200 to 0600. | contradicted by the gate log.
+
+> notes
+Lisa V. Morris:
+- Judicial file: had the water dispute, the one the ring still talks about.
+- Duty list: on post 2200 to 0600. | Gate log: through the stair gate on
+Level 107 at 0310, going down; no return before 0600.
+```
+
+A case hands the player a roster, a file, a log and notes across 144 levels,
+and nothing kept track for them. `NOTES` lists every claim and record in the
+documents they have picked up, a line each, under the person it is about.
+`SUSPECTS` lists the circle once the Judicial file is held, and for each
+suspect the motive, the alibi and - if both halves are held - what
+contradicts it. Neither is a turn.
+
+**Derived, never kept.** `cases.casebook` turns the clue table into rows at
+build time: who a line is about, its text, and the flag that shows it,
+which is the flag the document's rule already sets when it is picked up
+(`libworld.Note`). The device reads those flags out of `FLAGS`, so the
+casebook adds no overlay byte and a save file is what it was - `World.stamp`
+does not see it either. What the notebook knows is exactly the overlay the
+game already kept.
+
+**A contradiction is three rows on two flags.** The claim alone, `unless`
+the breaker is held; the breaker alone, `unless` the claim is; and the
+pair, which needs both. So the two halves never stand side by side until
+the player holds both, and once they do, each stops appearing on its own.
+Which document breaks which alibi is the clue table's word (`alibis` and
+`accuses`) and is not worked out here, so the notebook can say no more than
+the documents do. It never solves anything it was not handed.
+
+**Taken, not read, and no testimony.** A document's flag is set when it is
+picked up; reading one where it lies sets nothing, so a document read and
+left is not in the notebook. A door's testimony comes off the card and
+nothing records that it was heard - covering it would need overlay the
+issue asked this not to spend - so the casebook is documents only.
+
+`tests/test_casebook.py` is the fair-play check: for every set of documents
+a player could hold, in each of the three lie shapes, the notebook's
+`(person, document)` pairs are exactly those the clue table says the held
+documents name. The device is held to `World.notes` and `World.suspects`
+by restoring random sets of flags as saved games and comparing every word,
+on the three shapes and on random casebooks nobody wrote.
+
+| case 7, after the walkthrough, every clue held | instructions | card bytes |
+|---|---:|---:|
+| `notes`, six people and eleven lines under them | 43,033 | 0 |
+| `suspects`, five people and ten lines | 34,883 | 0 |
+
+`CASE7.bin` went from 366,899 bytes to 368,176: 1,277 bytes for the
+routines, fourteen rows of eleven bytes and their text. A plain move pays
+one jump more in the dispatcher and still reads nothing.
 
 ## What it does not do yet
 

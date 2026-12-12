@@ -90,6 +90,15 @@ MAX_NAMES = 32
 #: How many people a tie question lists before it says "or somebody else".
 MAX_TIE = 4
 
+#: Which casebook listing a `Note` is in: `NOTES`, `SUSPECTS`, or both.
+IN_NOTES, IN_SUSPECTS = 1, 2
+#: The longest line either listing composes - `- `, a note, ` | ` and its
+#: other half - which is the device's composing buffer (`buildwho.OUT_LEN`).
+NOTE_LEN = 255
+#: What the two say when there is nothing to list.
+NOTES_EMPTY = "Your notebook is empty. What the documents you pick up say is noted here."
+SUSPECTS_UNKNOWN = "You do not know who the persons of interest are yet."
+
 #: How well a typed name fits a title: the whole name, or one word of it.
 FULL, PART = 2, 1
 
@@ -266,6 +275,37 @@ class Name:
     #: to know it. None for somebody with no shift or no workplace here.
     shift: int | None = None
     work: int | None = None
+
+
+@dataclass(frozen=True)
+class Note:
+    """One line of the casebook: what a document says about somebody, shown
+    once the player holds it. Image, never overlay - whether it shows is
+    read off `FLAGS`, which the overlay already keeps.
+
+    A contradiction is three rows on the same two flags: the claim alone
+    (`unless` the breaker is held), the breaker alone (`unless` the claim
+    is), and the pair (`also`), which shows only when both are - so neither
+    half appears beside the other until the player has seen both.
+    """
+
+    #: Index into `World.names`: whose heading the line goes under.
+    who: int
+    text: str
+    #: The flag that must be set for this line to show.
+    seen: int
+    #: Another flag that must be set too, or `NONE`.
+    also: int = NONE
+    #: A flag that hides it once set, or `NONE`.
+    unless: int = NONE
+    #: The other half of a pair, printed after ` | `.
+    then: str | None = None
+    #: `IN_NOTES`, `IN_SUSPECTS`, or both.
+    views: int = IN_NOTES | IN_SUSPECTS
+
+    def line(self) -> str:
+        """The line as printed, under its person's heading."""
+        return f"- {self.text}" + ("" if self.then is None else f" | {self.then}")
 
 
 class Who(NamedTuple):
@@ -549,6 +589,41 @@ class World:
     #: shift, and a case whose documents were not checked against that
     #: shift could have the stair contradict them (`libtravel`).
     sightings: bool = False
+    #: What `NOTES` and `SUSPECTS` can say, grouped by `Note.who` (see
+    #: `Note`). Image: derived at build time from a case's clue table, and
+    #: shown by the flags its documents set, so not in `stamp` either.
+    casebook: list[Note] = field(default_factory=list)
+    #: The flag that makes the circle known - the Judicial file, picked up -
+    #: before which `SUSPECTS` lists nobody. None in a world with no case.
+    known_by: int | None = None
+
+    def notes(self, flags: tuple[int, ...]) -> list[str]:
+        """What `NOTES` prints with `flags` set, a line a list entry: every
+        record the player holds, by person, and a contradiction side by side
+        once both halves are held. Never anything not yet picked up."""
+        return self._casebook(flags, IN_NOTES) or [NOTES_EMPTY]
+
+    def suspects(self, flags: tuple[int, ...]) -> list[str]:
+        """What `SUSPECTS` prints: once the circle is known, each suspect's
+        motive, alibi and what contradicts it, as far as `flags` have seen."""
+        if self.known_by is None or not flags[self.known_by]:
+            return [SUSPECTS_UNKNOWN]
+        return self._casebook(flags, IN_SUSPECTS)
+
+    def _casebook(self, flags: tuple[int, ...], view: int) -> list[str]:
+        lines: list[str] = []
+        last = None
+        for note in self.casebook:
+            shown = (note.views & view and flags[note.seen]
+                     and (note.also == NONE or flags[note.also])
+                     and (note.unless == NONE or not flags[note.unless]))
+            if not shown:
+                continue
+            if note.who != last:
+                lines.append(f"{self.names[note.who].title}:")
+                last = note.who
+            lines.append(note.line())
+        return lines
 
     def knows(self, name: Name, here: int, flags: tuple[int, ...]) -> bool:
         """Whether one word of `name` is enough: met, or read about."""
@@ -711,6 +786,7 @@ class World:
         self._check_lines()
         self._check_doors(set(names) | {p.name.upper() for p in self.people})
         self._check_name_list()
+        self._check_casebook()
         self._check_case()
         self._check_rules()
 
@@ -749,6 +825,30 @@ class World:
             if name.work is not None and not 0 <= name.work < len(self.rooms):
                 raise ValueError(f"{name.title!r} works in room {name.work}, "
                                  f"which does not exist")
+
+    def _check_casebook(self) -> None:
+        """Grouped by person, flags in range, and every line short enough to
+        compose: the device prints a heading each time `who` changes, so a
+        person split across the table would be headed twice."""
+        if self.known_by is not None and not 0 <= self.known_by < self.flags:
+            raise ValueError(f"the circle is known by flag {self.known_by}, "
+                             f"and the world reserves {self.flags}")
+        for before, note in zip([None, *self.casebook], self.casebook, strict=False):
+            if not 0 <= note.who < len(self.names):
+                raise ValueError(f"a note is about name {note.who}, and the "
+                                 f"world names {len(self.names)}")
+            if before is not None and note.who < before.who:
+                raise ValueError(f"the casebook is not grouped by person: "
+                                 f"{note.text!r} comes after name {before.who}")
+            for flag in (note.seen, note.also, note.unless):
+                if flag != NONE and not 0 <= flag < self.flags:
+                    raise ValueError(f"{note.text!r} is shown by flag {flag}, "
+                                     f"and the world reserves {self.flags}")
+            if not note.views or note.views & ~(IN_NOTES | IN_SUSPECTS):
+                raise ValueError(f"{note.text!r} is in no listing")
+            if not note.text or len(note.line()) > NOTE_LEN:
+                raise ValueError(f"{note.text!r} is empty or its line is "
+                                 f"longer than {NOTE_LEN}")
 
     def _check_people(self, thing_names: set[str]) -> None:
         """Rooms that exist, names that are one person's and nobody else's."""

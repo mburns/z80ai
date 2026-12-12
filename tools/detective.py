@@ -126,7 +126,8 @@ PRICES: dict[str, Price] = {
 #: the game and checks the parser knows, so the manual cannot promise a
 #: word the game does not have.
 VERBS = ("LOOK", "INVENTORY", "TAKE", "DROP", "READ", "EXAMINE", "KNOCK",
-         "ACCUSE", "USE", "UP", "DOWN", "EAST", "WEST", "HELP", "GO")
+         "ACCUSE", "USE", "UP", "DOWN", "EAST", "WEST", "HELP", "GO", "NOTES",
+         "SUSPECTS")
 
 HELP = """\
 You are playing a text adventure in Silo 18, a sealed underground silo whose
@@ -150,6 +151,11 @@ People: call them by name. KNOCK <name> says where somebody lives, or, at
 their door, who is behind it. A whole name works for anybody; a surname or
 a first name alone, once you have read about them or are standing on their
 ring - and if it fits two people, the game asks which.
+Notebook: NOTES lists what every document you have picked up says, grouped
+by person, with a claim and a record that disagree side by side once you
+hold both. SUSPECTS, once you have the file that names them, lists each
+suspect's motive and alibi and what you hold that contradicts it. Neither
+is a turn, and neither says anything your documents do not.
 ACCUSE <name>, standing on their ring, names them as the killer. You get one
 accusation, right or wrong."""
 

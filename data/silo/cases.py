@@ -81,7 +81,7 @@ import buildif
 import libplan
 import libpresence
 import libworld
-from libworld import Rule, Thing, World
+from libworld import NONE, Rule, Thing, World
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import buildwikibin
@@ -747,6 +747,7 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
                                 then=[(libworld.A_SET, flag, 0)]))
 
     world.names = _names(world, case, emitted, found)
+    world.casebook, world.known_by = casebook(case, world.names, emitted, found)
     world.sightings = case.shape in SIGHTED
     world.culprit = case.killer
     world.win_text = (f"There is a long silence at the door of {case.killer}. "
@@ -805,6 +806,103 @@ def _names(world: World, case: Case, emitted: list[Clue],
         shift=shift, work=work)
         for title, flat, shift, work in [
             (case.victim, case.victim_flat, None, None), *living]]
+
+
+#: What each document is called in the casebook, before what it says.
+LABELS = {NOTICE: "Death notice", FILE: "Judicial file", ROSTER: "Duty list",
+          LOG: "Gate log", NOTE: "A neighbour's note",
+          STATEMENT: "Their own statement", ROTA: "Rota"}
+
+
+def _label(clue: Clue) -> str:
+    """`Duty list`; a rota with its department, which is where it lies."""
+    return f"{LABELS[ROTA]}, {clue.place}" if clue.kind == ROTA else LABELS[clue.kind]
+
+
+def _span(hours: tuple[int, ...]) -> str:
+    """`2200 to 0600` for a run of hours, `at 0300` for one."""
+    if len(hours) == 1:
+        return f"at {hours[0]:02d}00"
+    return f"{hours[0]:02d}00 to {(hours[-1] + 1) % 24:02d}00"
+
+
+def _claimed(clue: Clue) -> str:
+    """An alibi's line, from its `Claim`. The duty-list shape writes none,
+    so it is the claim the document makes: the duty list on post all
+    night, a neighbour's note home all night."""
+    claim = clue.claim or Claim(POST if clue.kind == ROSTER else HOME, NIGHT_HOURS)
+    if claim.where == POST:
+        where = "on post"
+    elif claim.hours == NIGHT_HOURS:
+        return f"{_label(clue)}: home all night."
+    else:
+        where = "home asleep" if clue.kind == STATEMENT else "home"
+    return f"{_label(clue)}: {where} {_span(claim.hours)}."
+
+
+def _recorded(case: Case, clue: Clue) -> str:
+    """A record's line: what the rota or the gate log has somebody doing."""
+    if clue.kind == ROTA:
+        return f"{_label(clue)}: on shift {_span(NIGHT_HOURS)}."
+    return (f"{_label(clue)}: through the stair gate on Level {case.victim_floor} "
+            f"at 0310, going down; no return before 0600.")
+
+
+def casebook(case: Case, names: list[libworld.Name], emitted: list[Clue],
+             found: list[int]) -> tuple[list[libworld.Note], int]:
+    """`NOTES` and `SUSPECTS` for this case, and the flag that makes the
+    circle known: the Judicial file's.
+
+    Derived from the clue table, nothing written per case: a line for each
+    claim and record a document makes, under the person it is about, shown
+    by the flag the document sets when picked up. An alibi (`alibis`) and
+    the document that breaks it (`accuses`) are a contradiction, side by
+    side only once both are held, and neither half beside the other before
+    then (`libworld.Note`). The breaking is the table's own word, never
+    worked out here, so the notebook says no more than the documents do.
+    """
+    notes_only, suspects_only = libworld.IN_NOTES, libworld.IN_SUSPECTS
+    flag = {clue.word: f for clue, f in zip(emitted, found, strict=True)}
+    who = {name.title: index for index, name in enumerate(names)}
+    # One of each kind but the notes, which are looked up by who they alibi.
+    papers = {c.kind: c for c in emitted}
+    known = flag[papers[FILE].word]
+    # The document behind every alibi: the duty list's rows, one a name,
+    # carry no text, and are the list's.
+    alibi = {c.alibis: c if c.text else papers[c.kind]
+             for c in case.clues if c.alibis is not None}
+    broken = {c.accuses: c for c in case.clues if c.accuses is not None}
+    rota = papers.get(ROTA)
+
+    notes = [libworld.Note(
+        who[case.victim], f"{LABELS[NOTICE]}: found at 0500 on the {case.day}th, "
+        f"the door not forced; natural causes, per Judicial.",
+        flag[papers[NOTICE].word], views=notes_only)]
+    for s in case.circle:
+        me = who[s.name]
+        notes.append(libworld.Note(me, f"{LABELS[FILE]}: {MOTIVES[s.how]}.", known))
+        said, breaker = alibi.get(s.name), broken.get(s.name)
+        if said is not None:
+            notes.append(libworld.Note(
+                me, _claimed(said), flag[said.word],
+                unless=NONE if breaker is None else flag[breaker.word]))
+        if said is not None and breaker is not None:
+            named = ("gate log" if breaker.kind == LOG
+                     else f"{breaker.place} rota")
+            for views, then in ((notes_only, _recorded(case, breaker)),
+                                (suspects_only, f"contradicted by the {named}.")):
+                notes.append(libworld.Note(
+                    me, _claimed(said), flag[said.word], also=flag[breaker.word],
+                    then=then, views=views))
+        if breaker is not None:
+            notes.append(libworld.Note(
+                me, _recorded(case, breaker), flag[breaker.word],
+                unless=NONE if said is None else flag[said.word], views=notes_only))
+        # A rota names everybody on the shift, not only whom it breaks.
+        if rota is not None and rota is not breaker and s.name in rota.text:
+            notes.append(libworld.Note(me, _recorded(case, rota), flag[rota.word],
+                                       views=notes_only))
+    return notes, known
 
 
 def _room_for(rooms: dict[str, int], place: str) -> str:

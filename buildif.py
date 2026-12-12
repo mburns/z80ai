@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import buildnotes
 import buildtravel
 import buildwho
 import libagonio
@@ -134,6 +135,11 @@ V_HELP = V_ACCUSE + 1
 #: `GO NORTH`, and `GO TO` a level, a department, a door or a name - one
 #: command for the walk there, charged the turns the walk takes.
 V_GO = V_HELP + 1
+#: The casebook (`buildnotes`): what the documents picked up say, by person,
+#: and the circle as far as they go. Neither is a turn. After `GO`, so the
+#: dispatcher reaches both with one more jump than a move pays.
+V_NOTES = V_GO + 1
+V_SUSPECTS = V_NOTES + 1
 
 #: Stack margin below the top of SRAM, matching every other Agon build here.
 STACK_MARGIN = 0x1000
@@ -162,7 +168,7 @@ def _words(world: World) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
               ("ASK", V_ASK), ("TALK", V_ASK),
               ("SAVE", V_SAVE), ("RESTORE", V_RESTORE), ("LOAD", V_RESTORE),
               ("KNOCK", V_KNOCK), ("ACCUSE", V_ACCUSE), ("HELP", V_HELP),
-              ("GO", V_GO)]
+              ("GO", V_GO), ("NOTES", V_NOTES), ("SUSPECTS", V_SUSPECTS)]
 
     nouns = [(thing.name.upper(), index)
              for index, thing in enumerate(world.things)]
@@ -309,6 +315,7 @@ def emit_dispatch(b: EZ80Builder, quit_label: str) -> None:
     b.jp_z("DO_HELP")
     b.cp_n(V_GO)
     b.jp_z("DO_GOTO")
+    b.jp_nc("NB_VERB")               # past GO: NOTES or SUSPECTS
     b.jp("DO_GO")                    # below LOOK: the id is a direction
 
     b.label("DO_LOOK")
@@ -389,6 +396,7 @@ def emit_world_routines(b: EZ80Builder, world: World,
     _emit_accuse(b, world)
     buildwho.emit_routines(b, world)
     buildtravel.emit_routines(b, world)
+    buildnotes.emit_routines(b, V_SUSPECTS)
 
     b.label("DO_HELP")
     b.ld_hl_label("MSGHELP")
@@ -403,6 +411,7 @@ def emit_world_tables(b: EZ80Builder, world: World) -> None:
     _emit_tables(b, world, verbs, nouns)
     buildwho.emit_tables(b, world)
     buildtravel.emit_tables(b, world)
+    buildnotes.emit_tables(b, world)
 
 
 def emit_world_ram(b: EZ80Builder, world: World,
@@ -417,6 +426,7 @@ def emit_world_ram(b: EZ80Builder, world: World,
     _emit_ram(b, world, shared_console)
     buildwho.emit_ram(b)
     buildtravel.emit_ram(b, world)
+    buildnotes.emit_ram(b)
 
 
 def _ldptr(b: EZ80Builder) -> None:
@@ -2077,6 +2087,9 @@ MESSAGES: dict[str, str] = {
         "Travel: GO TO a level, a department, a door or a name walks you "
         "there in one command, at a turn a level as if walked; it stops if "
         "something happens on the way.\n"
+        "Casebook: NOTES lists what the documents you have picked up say, "
+        "by person; SUSPECTS, once you know who they are, each one's motive "
+        "and alibi. Neither is a turn.\n"
         "SAVE and RESTORE, with a slot 1 to 9. HELP, this. QUIT."),
 }
 
