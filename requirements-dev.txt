@@ -9,3 +9,6 @@ ruff>=0.6
 mypy>=1.11
 # Coverage, reported in CI but not gated. See .coveragerc.
 pytest-cov>=5.0
+# Faker, at the pin the silo generator needs. Without it tests/test_silo.py
+# skips itself, and for a long time CI ran none of the generator's invariants.
+-r data/silo/requirements.txt

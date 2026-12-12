@@ -6,6 +6,7 @@ A silo, synthesized: 10,000 people and the facts that relate them.
     python data/silo/generate.py                       # data/silo.db
     python data/silo/generate.py --people 2000 --seed 7
     python data/silo/generate.py --stats
+    python data/silo/generate.py --demography 2       # lives that add up
 
 Seven generations under one lid. Everyone has two parents, a dwelling given as
 `FLOOR TIME RING`, a job, a shift, a school class, and - if they are still
@@ -84,11 +85,14 @@ text and that is dearer than the walk. The hop limit was never buying speed.
 from __future__ import annotations
 
 import argparse
+import math
 import sqlite3
 import sys
 import time
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from random import Random
 from typing import TYPE_CHECKING
@@ -222,6 +226,72 @@ CREW_SIZE = 11
 COMMITTEE_SEATS = (6, 9)
 TERM = (5, 15)
 
+# --- demography, version 2 ----------------------------------------------------
+#
+# Version 1 above is drawn rather than lived: a birth is placed against the
+# younger parent only, a second marriage is to anybody, a four-year-old has a
+# job, and deaths are dealt out at the end. Every number in README.md was
+# measured on it, so it stays the default and stays byte-for-byte what it was.
+# Version 2 (`--demography 2`) keeps the cohorts and the pairing and changes
+# what a careful reader of the records could catch. See README.md, "Lives
+# that add up".
+
+DEMOGRAPHIES: tuple[int, ...] = (1, 2)
+
+#: Ages at which each parent may have a child, inclusive. Both have to hold.
+MOTHER_FERTILE = (18, 42)
+FATHER_FERTILE = (18, 55)
+#: The age a first marriage starts at, so a child cannot precede the wedding.
+MARRIAGE_AGE = (18, 26)
+#: The most children one union has, however much room the lottery has left.
+MAX_CHILDREN = 6
+#: At most this many cohorts, founders included. The lottery sets how many a
+#: corpus actually has, usually seven; the cap is here because generation g
+#: is g hops from its founder, and `libgraph.CLIMB_LIMIT` of 8 reaches 7.
+COHORTS_V2 = 8
+#: The years the founders are born in, as version 1 has them.
+FOUNDING = (0, 22)
+#: How far short of ``--people`` version 2 may fall before it refuses. Over
+#: seeds 1-10 the worst miss was 1.3% at 300 people and 2.0% at 400; at 200
+#: six seeds in ten missed by more, and at 100 every seed made under 65.
+SHORTFALL = 0.02
+#: The smallest size that met `SHORTFALL` at every one of those seeds.
+MIN_PEOPLE_V2 = 250
+
+#: A survivor widowed younger than this may marry again, with this
+#: probability, somebody no further apart in age than the band.
+REMARRY_BEFORE = 55
+REMARRY_RATE = 0.5
+REMARRY_BAND = 10
+
+#: Yearly hazard of death: infant and child terms, a constant (Makeham) and
+#: an exponential in age (Gompertz). Modal age at death near 79.
+INFANT_HAZARD = (0.015, 0.002, 0.0005)    # age 0, ages 1-4, ages 5-15
+MAKEHAM = 0.0008
+GOMPERTZ = (5e-5, 0.095)
+#: Adult hazard multiplier for the two departments that kill people.
+HAZARDOUS: dict[str, float] = {"Mining": 1.6, "Mechanical": 1.4}
+OLDEST = 110
+
+#: Living headcount by function: the trades that keep the silo running are
+#: large and the offices are small. Normalised, so only the ratios matter.
+DEPARTMENT_WEIGHTS: dict[str, float] = {
+    "Mechanical": 14, "Farms": 14, "Mining": 12, "Supply": 10,
+    "Cafeteria": 7, "Water Treatment": 7, "Electrical": 7, "Recycling": 6,
+    "Nursery": 6, "Chemical": 5, "Medical": 4, "IT": 3,
+    "Sheriff's Office": 2, "Judicial": 1.5,
+}
+
+#: Titles held by at most this many living people at once, filled by
+#: succession: a holder serves until death, and the next is appointed then.
+TITLE_CAPS: dict[str, int] = {
+    "Sheriff": 1, "Judge": 1, "Quartermaster": 1, "Warden of Records": 1,
+    "Shaft Foreman": 2, "Deputy": 4, "Investigator": 2, "Surgeon": 3,
+    "Doctor": 6,
+}
+#: The age band an appointee is drawn from.
+APPOINTED = (30, 60)
+
 
 @dataclass
 class Person:
@@ -237,6 +307,9 @@ class Person:
     father: int | None = None
     mother: int | None = None
     spouses: list[int] = field(default_factory=list)
+    #: The year each marriage in `spouses` began, in the same order. Version
+    #: 2 only: version 1 never decides when anybody married.
+    wed: list[int] = field(default_factory=list)
     children: list[int] = field(default_factory=list)
     died: int | None = None
     fate: str | None = None
@@ -294,8 +367,9 @@ class World:
     quietly agree with each other.
     """
 
-    def __init__(self, people: list[Person]) -> None:
+    def __init__(self, people: list[Person], demography: int = 1) -> None:
         self.people = people
+        self.demography = demography
         self.dwellings: list[tuple[int, int, str]] = []
         self.cohorts: dict[str, Cohort] = {}
         self.by_name: dict[str, Person] = {p.name: p for p in people}
@@ -515,6 +589,320 @@ def _die(rng: Random, people: list[Person]) -> None:
         person.fate = (FATES[0] if rng.random() < CLEANING_RATE else FATES[1])
 
 
+# --- the simulation, version 2 ------------------------------------------------
+#
+# The same cohorts and the same pairing, with the order changed: a death is
+# drawn when a person is, so a marriage can know it is a second one and a
+# birth can know which years both parents were alive and fertile. Every child
+# is placed inside a window both parents allow; a couple whose window is shut
+# has no more children, and the quota moves to the next cohort rather than
+# bending a parent's age to fit it.
+
+
+def _hazard(age: int, loading: float) -> float:
+    """The yearly hazard of death at ``age``, before it is turned into a draw."""
+    if age == 0:
+        young = INFANT_HAZARD[0]
+    elif age < 5:
+        young = INFANT_HAZARD[1]
+    elif age < WORKING_AGE:
+        young = INFANT_HAZARD[2]
+    else:
+        young = 0.0
+    adult = MAKEHAM + GOMPERTZ[0] * math.exp(GOMPERTZ[1] * age)
+    return young + adult * (loading if age >= WORKING_AGE else 1.0)
+
+
+@cache
+def _cumulative_hazard(loading: float) -> tuple[float, ...]:
+    """Running total of `_hazard` by age, so a lifespan is one bisection."""
+    total, out = 0.0, []
+    for age in range(OLDEST + 1):
+        total += _hazard(age, loading)
+        out.append(total)
+    return tuple(out)
+
+
+def _mortal(rng: Random, person: Person) -> None:
+    """Draw a death from the hazard, by inversion: one uniform per person.
+
+    The age is the first whose cumulative hazard passes an exponential draw,
+    which is exactly the discrete survival curve the hazard describes. The
+    loading is the department drawn at birth; for anyone who dies before
+    working age it never applies, because it only multiplies the adult term.
+    """
+    table = _cumulative_hazard(HAZARDOUS.get(person.department, 1.0))
+    age = min(bisect_right(table, -math.log(1.0 - rng.random())), OLDEST)
+    if person.born + age <= NOW:
+        person.died = person.born + age
+        person.fate = (FATES[0] if rng.random() < CLEANING_RATE else FATES[1])
+
+
+def _ordinary_jobs(department: str) -> list[str]:
+    """A department's titles that anybody may hold, which is all but the
+    capped ones - those are appointed, by `_appoint`."""
+    return [job for job in DEPARTMENTS[department][1] if job not in TITLE_CAPS]
+
+
+def _assign_work_v2(rng: Random, person: Person, parents: Sequence[Person]) -> None:
+    """As `_assign_work`, with departments drawn by size rather than evenly.
+
+    Drawn at birth because the mortality loading needs it, and taken away
+    again by `_unemploy` from anybody who never reached working age.
+    """
+    inherited = [p.department for p in parents if p.department]
+    if inherited and rng.random() < INHERITS_TRADE:
+        person.department = rng.choice(inherited)
+    else:
+        person.department = rng.choices(list(DEPARTMENT_WEIGHTS),
+                                        weights=list(DEPARTMENT_WEIGHTS.values()))[0]
+    person.job = rng.choice(_ordinary_jobs(person.department))
+    person.shift = rng.choice(SHIFTS)
+
+
+def _marriageable(p: Person) -> bool:
+    adult = p.born + MARRIAGE_AGE[0]
+    return adult < NOW and (p.died is None or p.died >= adult)
+
+
+def _alive_in(p: Person, year: int) -> bool:
+    return p.born <= year and (p.died is None or p.died >= year)
+
+
+def _unions(rng: Random, cohort: list[Person], people: Sequence[Person],
+            ) -> tuple[list[tuple[Person, Person]], dict[tuple[int, int], int]]:
+    """First marriages, then second ones, each with the year it began.
+
+    A first marriage the pair did not both live to see is not made. A second
+    one is made only by a survivor, after the death, to somebody unmarried
+    within `REMARRY_BAND` years of their age - so nobody ever has two living
+    spouses, and the half-siblings this produces are born after the wedding.
+    """
+    couples: list[tuple[Person, Person]] = []
+    began: dict[tuple[int, int], int] = {}
+    for man, woman in _pairs(rng, cohort, people):
+        start = max(man.born, woman.born) + rng.randint(*MARRIAGE_AGE)
+        if start < NOW and _alive_in(man, start) and _alive_in(woman, start):
+            couples.append((man, woman))
+            began[man.index, woman.index] = start
+    paired = {p.index for couple in couples for p in couple}
+    spare = [p for p in cohort if p.index not in paired]
+    for man, woman in list(couples):
+        first, survivor = sorted((man, woman), key=lambda p: (
+            p.died if p.died is not None else NOW + 1, p.index))
+        if first.died is None:
+            continue
+        widowed = first.died
+        if widowed - survivor.born >= REMARRY_BEFORE or rng.random() >= REMARRY_RATE:
+            continue
+        start = widowed + rng.randint(1, 4)
+        if start >= NOW or not _alive_in(survivor, start):
+            continue
+        pool = [o for o in spare if o.male != survivor.male
+                and abs(o.born - survivor.born) <= REMARRY_BAND
+                and o.born + MARRIAGE_AGE[0] <= start and _alive_in(o, start)
+                and not _related(survivor, o, people)]
+        if not pool:
+            continue
+        other = rng.choice(pool)
+        spare.remove(other)
+        couple = (survivor, other) if survivor.male else (other, survivor)
+        couples.append(couple)
+        began[couple[0].index, couple[1].index] = start
+    return couples, began
+
+
+def _window(couple: tuple[Person, Person], start: int) -> range:
+    """The years this union can have a child in: married, both alive, both
+    fertile, and before the present."""
+    father, mother = couple
+    deaths = [p.died for p in couple if p.died is not None]
+    lo = max(start, mother.born + MOTHER_FERTILE[0], father.born + FATHER_FERTILE[0])
+    hi = min(mother.born + MOTHER_FERTILE[1], father.born + FATHER_FERTILE[1],
+             NOW - 1, *deaths)
+    return range(lo, hi + 1)
+
+
+def _children_v2(rng: Random, names: Names, couples: list[tuple[Person, Person]],
+                 began: dict[tuple[int, int], int], quota: int, generation: int,
+                 people: list[Person], room: dict[int, int]) -> list[Person]:
+    """`_children`, with every birth inside the union's window.
+
+    One child per mother per year, no more than `MAX_CHILDREN` a union, and
+    no more births in a year than ``room`` has left for it - the Birth
+    Lottery, which is what keeps the youngest cohort from being born all at
+    once in the last decade before the present. A quota the cohort cannot
+    meet inside those limits is left short, and the caller carries it on.
+    """
+    for man, woman in couples:
+        start = began[man.index, woman.index]
+        man.spouses.append(woman.index)
+        woman.spouses.append(man.index)
+        man.wed.append(start)
+        woman.wed.append(start)
+    windows = [_window(c, began[c[0].index, c[1].index]) for c in couples]
+    wanted = [rng.choices((1, 2, 3, 4), weights=(20, 38, 30, 12))[0]
+              for _ in couples]
+    order = [i for i, w in enumerate(windows) if w]
+    rng.shuffle(order)
+    used: dict[int, set[int]] = {}
+    had = [0] * len(couples)
+    born: list[Person] = []
+
+    def free(slot: int) -> list[int]:
+        taken = used.get(couples[slot][1].index, set())
+        return [y for y in windows[slot] if room.get(y, 0) > 0 and y not in taken]
+
+    while len(born) < quota:
+        open_ = [s for s in order if had[s] < MAX_CHILDREN and free(s)]
+        if not open_:
+            break
+        ready = [s for s in open_ if had[s] < wanted[s]]
+        if not ready:
+            wanted = [n + 1 for n in wanted]
+            continue
+        for slot in ready:
+            if len(born) >= quota:
+                break
+            years = free(slot)
+            if not years:
+                continue
+            year = rng.choice(years)
+            used.setdefault(couples[slot][1].index, set()).add(year)
+            room[year] -= 1
+            had[slot] += 1
+            born.append(_child_v2(rng, names, couples[slot], generation,
+                                  len(people) + len(born), year))
+    return born
+
+
+def _child_v2(rng: Random, names: Names, couple: tuple[Person, Person],
+              generation: int, index: int, born: int) -> Person:
+    father, mother = couple
+    child = names.person(rng, index, rng.random() < 0.5, father.surname,
+                         generation, born)
+    child.father, child.mother = father.index, mother.index
+    father.children.append(index)
+    mother.children.append(index)
+    _assign_work_v2(rng, child, couple)
+    _mortal(rng, child)
+    return child
+
+
+def _unemploy(people: Sequence[Person]) -> None:
+    """No trade for anybody who has not reached working age, or never did."""
+    for p in people:
+        last = p.died if p.died is not None else NOW
+        if last - p.born < WORKING_AGE:
+            p.department = p.job = p.shift = ""
+
+
+def _rebalance(rng: Random, people: Sequence[Person]) -> None:
+    """Hold the living workforce to `DEPARTMENT_WEIGHTS`, by largest remainder.
+
+    Inheritance keeps the shares right on average and no better, so a small
+    silo can end up with a dozen judges. The surplus are the youngest in an
+    oversized department, which is who a real reassignment would move.
+    """
+    staff = [p for p in people if p.alive and p.department]
+    total = sum(DEPARTMENT_WEIGHTS.values())
+    exact = {d: len(staff) * w / total for d, w in DEPARTMENT_WEIGHTS.items()}
+    quota = {d: int(x) for d, x in exact.items()}
+    spare = len(staff) - sum(quota.values())
+    for d in sorted(exact, key=lambda d: (quota[d] - exact[d], d))[:spare]:
+        quota[d] += 1
+    by_dept: dict[str, list[Person]] = {d: [] for d in DEPARTMENTS}
+    for p in staff:
+        by_dept[p.department].append(p)
+    surplus: list[Person] = []
+    for d, members in by_dept.items():
+        members.sort(key=lambda p: (-p.born, p.index))
+        surplus += members[:max(0, len(members) - quota[d])]
+    for d in DEPARTMENTS:
+        while len(by_dept[d]) < quota[d] and surplus:
+            moved = surplus.pop(0)
+            by_dept[d].append(moved)
+            moved.department = d
+            moved.job = rng.choice(_ordinary_jobs(d))
+
+
+def _appoint(rng: Random, people: Sequence[Person]) -> None:
+    """Fill each capped title by succession, from the founding to the present.
+
+    A holder serves until death and the next is appointed that year, from
+    the department's staff of `APPOINTED` age who outlive it. So the cap holds
+    over the whole archive, not only today: two Sheriffs are never in office
+    at once, and exactly one is alive now if the office has anybody to draw
+    on.
+    """
+    by_dept: dict[str, list[Person]] = {}
+    for p in people:
+        if p.department:
+            by_dept.setdefault(p.department, []).append(p)
+    held: set[int] = set()
+    for dept, (_, jobs) in DEPARTMENTS.items():
+        staff = by_dept.get(dept, [])
+        for title in jobs:
+            for _ in range(TITLE_CAPS.get(title, 0)):
+                year = 0
+                while year <= NOW:
+                    pool = [p for p in staff if p.index not in held
+                            and APPOINTED[0] <= year - p.born <= APPOINTED[1]
+                            and (p.died is None or p.died > year)]
+                    if not pool:
+                        year += 1
+                        continue
+                    holder = rng.choice(pool)
+                    held.add(holder.index)
+                    holder.job = title
+                    if holder.died is None:
+                        break
+                    year = holder.died
+
+
+def _lives_v2(rng: Random, seed: int, target: int) -> list[Person]:
+    """Founders, then each cohort's children inside their parents' windows.
+
+    The size is set by the Birth Lottery rather than by a quota per cohort:
+    the founders arrive over `FOUNDING` years, and every year after that has
+    room for the flat rate that reaches ``target`` by the present. A cohort
+    has as many children as fit, and the next cohort fills what is left, so
+    births run evenly to the present and the living have infants among them.
+    """
+    founders = max(2, round(target * GENERATIONS[0] / sum(GENERATIONS)))
+    names = Names(seed)
+    people: list[Person] = []
+    for index in range(founders):
+        founder = names.person(rng, index, index % 2 == 0, names.surname(), 0,
+                               rng.randint(*FOUNDING))
+        _assign_work_v2(rng, founder, ())
+        _mortal(rng, founder)
+        people.append(founder)
+    first = FOUNDING[1] + 1
+    rate = (target - len(people)) / (NOW - first)
+    room = {y: math.floor(rate * (y - first + 1)) - math.floor(rate * (y - first))
+            for y in range(first, NOW)}
+    for generation in range(1, COHORTS_V2):
+        cohort = [p for p in people
+                  if p.generation == generation - 1 and _marriageable(p)]
+        couples, began = _unions(rng, cohort, people)
+        people.extend(_children_v2(rng, names, couples, began,
+                                   target - len(people), generation, people, room))
+    if target - len(people) > target * SHORTFALL:
+        # A small founding has too few couples to fill the lottery, and the
+        # line dies out: at seed 1, 100 asked for made 39 and nobody alive.
+        # Refused rather than written, the way version 1 refuses a calendar
+        # it cannot fit.
+        raise SystemExit(
+            f"version 2 made {len(people)} of the {target} people asked for - "
+            f"too few founders to keep the line going; ask for at least "
+            f"{MIN_PEOPLE_V2}, or use --demography 1")
+    _unemploy(people)
+    _rebalance(rng, people)
+    _appoint(rng, people)
+    return people
+
+
 # --- dwellings ----------------------------------------------------------------
 #
 # Addresses are allocated by reuse rather than by expansion: a household takes a
@@ -677,7 +1065,8 @@ def _crews(rng: Random, world: World) -> dict[str, Cohort]:
     crews: dict[str, Cohort] = {}
     buckets: dict[tuple[str, str], list[Person]] = {}
     for p in world.people:
-        if p.alive and NOW - p.born >= WORKING_AGE:
+        # `department` is empty only under version 2, for a child.
+        if p.alive and NOW - p.born >= WORKING_AGE and p.department:
             buckets.setdefault((p.department, p.shift), []).append(p)
     for (dept, shift), staff in sorted(buckets.items()):
         rng.shuffle(staff)
@@ -721,8 +1110,27 @@ def _committees(rng: Random, world: World) -> dict[str, Cohort]:
     return rows
 
 
-def populate(rng: Random, seed: int, target: int) -> World:
-    """Seven cohorts, each the children of the one before, then everything else.
+def populate(rng: Random, seed: int, target: int, demography: int = 1) -> World:
+    """The people, then their dwellings, classes, crews and committees.
+
+    ``demography`` picks how the people are made: 1 is the original drawn
+    cohorts every README number was measured on, 2 is `_lives_v2`. Both draw
+    from ``rng`` alone, so a seed and a version fix the corpus.
+    """
+    if demography not in DEMOGRAPHIES:
+        raise ValueError(f"no demography {demography}; there are {DEMOGRAPHIES}")
+    people = (_lives_v2(rng, seed, target) if demography == 2
+              else _lives(rng, seed, target))
+    world = World(people, demography)
+    _house(rng, world)
+    world.cohorts.update(_school(rng, world))
+    world.cohorts.update(_crews(rng, world))
+    world.cohorts.update(_committees(rng, world))
+    return world
+
+
+def _lives(rng: Random, seed: int, target: int) -> list[Person]:
+    """Seven cohorts, each the children of the one before.
 
     Generation sizes are scaled to whatever ``target`` asks for, so a small
     corpus is the same shape as the full one rather than a prefix of it - a
@@ -755,13 +1163,7 @@ def populate(rng: Random, seed: int, target: int) -> World:
         raise SystemExit(
             f"the last person is born in year {latest} and the archive is "
             f"dated {NOW}; raise NOW or shorten BIRTH_AGE/GENERATIONS")
-
-    world = World(people)
-    _house(rng, world)
-    world.cohorts.update(_school(rng, world))
-    world.cohorts.update(_crews(rng, world))
-    world.cohorts.update(_committees(rng, world))
-    return world
+    return people
 
 
 # --- writing ------------------------------------------------------------------
@@ -820,8 +1222,13 @@ def _lead(world: World, p: Person) -> str:
     parents = [q.name for q in world.parents(p)]
     if parents:
         out.append(f"{who} is the child of {' and '.join(parents)}.")
-    out.append(f"{who} works as a {p.job} in {p.department} on {p.shift}, "
-               f"and lives at {p.address} in {section_of(p.home[0] if p.home else 1)}.")
+    section = section_of(p.home[0] if p.home else 1)
+    if p.job:
+        out.append(f"{who} works as a {p.job} in {p.department} on {p.shift}, "
+                   f"and lives at {p.address} in {section}.")
+    else:
+        young = "is too young to work" if p.alive else "never reached working age"
+        out.append(f"{who} {young}, and lives at {p.address} in {section}.")
     if p.alive and p.home:
         out.append(f"{who} has held that door since year {p.moved}.")
     if p.spouses:
@@ -845,9 +1252,12 @@ def _facts(world: World, p: Person) -> Iterator[tuple[str, int, str, str, float 
     yield "birth_level", 0, level(p.birth_level), "text", None
     yield "address", 0, p.address, "text", None
     yield "moved", 0, str(p.moved), "number", float(p.moved)
-    yield "occupation", 0, p.job, "text", None
-    yield "department", 0, p.department, "text", None
-    yield "shift", 0, p.shift, "text", None
+    # Absent, not blank, for a child under version 2: the `person` view then
+    # reads NULL, which `cases.py` already filters on.
+    if p.job:
+        yield "occupation", 0, p.job, "text", None
+        yield "department", 0, p.department, "text", None
+        yield "shift", 0, p.shift, "text", None
     if p.father is not None:
         # `recorded_father` is None for everybody the planter did not touch,
         # so this reads as `world.people[p.father].name` in the ordinary case.
@@ -892,9 +1302,10 @@ def _person_edges(world: World, p: Person) -> Iterator[tuple[str, str]]:
     yield "born_on", level(p.birth_level)
     yield "born_in_year", year(p.born)
     yield "generation_is", generation(p.generation)
-    yield "works_in", p.department
-    yield "job_is", p.job
-    yield "shift_is", p.shift
+    if p.job:
+        yield "works_in", p.department
+        yield "job_is", p.job
+        yield "shift_is", p.shift
     # `stale` is the planter's outdated census: a dead tenant the graph still
     # houses, which the invariant test on `lives_at` would otherwise catch.
     if p.alive or p.stale:
@@ -922,7 +1333,8 @@ def _person_edges(world: World, p: Person) -> Iterator[tuple[str, str]]:
 
 
 def _categories(p: Person) -> Iterator[str]:
-    yield f"People of {p.department}"
+    if p.department:
+        yield f"People of {p.department}"
     yield f"Born on {level(p.birth_level)}"
     yield f"Generation {p.generation}"
     yield "Living" if p.alive else "Dead"
@@ -1012,7 +1424,13 @@ def write(db: sqlite3.Connection, world: World, seed: int,
         articles.append((SOURCE, fate,
                          f"{fate} is one of the two ways {SILO} records a death."))
         types.append((SOURCE, "fate", fate))
-    for g in range(len(GENERATIONS)):
+    # Version 1 writes all seven whether or not a tiny corpus reaches them,
+    # and has to keep doing so: counting them would renumber every article
+    # after the first missing one. Version 2's lottery decides how many
+    # cohorts there are, so there they are counted.
+    generations = (len(GENERATIONS) if world.demography == 1
+                   else max(p.generation for p in world.people) + 1)
+    for g in range(generations):
         articles.append((SOURCE, generation(g),
                          f"{generation(g)} of {SILO}, counted from the "
                          f"founders."))
@@ -1081,7 +1499,8 @@ def write(db: sqlite3.Connection, world: World, seed: int,
          (f"{SOURCE}.people", str(len(world))),
          (f"{SOURCE}.now", str(NOW)),
          (f"{SOURCE}.schema_version", str(schema.SCHEMA_VERSION)),
-         (f"{SOURCE}.generations", str(len(GENERATIONS))),
+         (f"{SOURCE}.generations", str(generations)),
+         (f"{SOURCE}.demography", str(world.demography)),
          (f"{SOURCE}.planted", str(planted))])
     db.commit()
     return {"articles": len(articles), "facts": len(facts), "edges": len(edges),
@@ -1203,6 +1622,11 @@ def main() -> None:
                          "than no flag. See plant.py")
     ap.add_argument("--key", type=Path,
                     help="Where the answers go (default: <db>.key.json)")
+    ap.add_argument("--demography", type=int, choices=DEMOGRAPHIES, default=1,
+                    help="1, the drawn cohorts every README number was measured "
+                         "on; or 2, births inside fertility windows, remarriage "
+                         "after widowhood, no child with a job, department "
+                         "quotas, capped titles and an age hazard. See README.md")
     args = ap.parse_args()
 
     if args.stats:
@@ -1213,7 +1637,7 @@ def main() -> None:
 
     started = time.monotonic()
     rng = Random(args.seed)
-    world = populate(rng, args.seed, args.people)
+    world = populate(rng, args.seed, args.people, args.demography)
     anomalies: list[plant.Anomaly] = []
     if args.plant:
         # After the simulation and before it is written, so the anomalies are
