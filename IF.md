@@ -779,8 +779,8 @@ sentence and is impossible because `where[k]` is `CARRIED` *or* a room.
 | | bytes | |
 |---|---:|---:|
 | the search program, no world | 4,842 | |
-| carrying `worlds.silo()` | 15,904 | +11,062 |
-| carrying `worlds_mystery.mystery()` | 19,649 | +14,807 |
+| carrying `worlds.silo()` | 16,632 | +11,790 |
+| carrying `worlds_mystery.mystery()` | 20,377 | +15,535 |
 
 The first delta was 4,434 for as long as this file claimed a world costs the
 oracle binary under 5 KB. Save, restore and the archive's log took it to
@@ -791,7 +791,9 @@ nouns and `HELP` ([below](#a-name-is-a-noun)) took it from about 6 KB to
 9,567: 1.7 KB of resolver, 0.7 KB of manual, half a kilobyte of buffers.
 `GO TO` ([below](#the-stair-costs-time-not-keystrokes)) took it to 11,062:
 the route search, the walk, the stair's table and two bytes a room of
-scratch. That is still the small half, by a factor of three and a half.
+scratch. The casebook ([below](#the-casebook)) added 728 to 11,790:
+its routines, its messages and a line of manual, and no table for a world
+with no case. That is still the small half, by a factor of three.
 The second is what people, topics, dialogue and the attention counter add
 on top, and most of it is prose rather than code.
 
@@ -1466,6 +1468,97 @@ a trap that sends the player back to the top, the whole of every reply at
 a time: where a journey ends or stops, what stopped it, whom it passed, the
 tie, the refusal. Its slow half explores small worlds round the whole day
 and checks every journey lands in a state found by walking.
+
+## The casebook
+
+```
+> notes
+...
+Lisa V. Morris:
+- Judicial file: had the water dispute, the one the ring still talks about.
+- Duty list: on post from 2200 to 0600.
+- Gate log: Level 107, 0310, through, down. No return logged before 0600.
+Richard T. Green:
+- Judicial file: stood to keep the flat, which a widow keeps and a divorcee
+does not.
+- A neighbour's note: home all night.
+
+> suspects
+...
+Lisa V. Morris: motive the water dispute; alibi Duty list: on post from 2200
+to 0600.
+Richard T. Green: motive the flat; alibi A neighbour's note: home all night.
+```
+
+A case hands the player a roster, a file, a log and notes across 144 levels,
+and nothing kept track for them. `NOTES` lists every motive, alibi and
+record in the documents they have picked up, a line each, under the person
+it is about. `SUSPECTS` waits for the Judicial file and then gives a line a
+suspect: the motive in a few words and the alibi held. Neither is a turn.
+
+A second version also counted the records held that named each suspect,
+and in the duty-list shape the gate log names only the killer - so the
+count was 1 on one line and 0 on the rest. It is gone; the records are
+under `NOTES`, and the test that holds every suspect to one shape now
+also takes each line apart and finds nothing left in it but the person,
+their motive and their own alibi.
+
+**It puts down what the documents say, never which of them disagree.** The
+first version stood a claim beside the record that broke it and wrote
+"contradicted by the gate log" under the suspect, and since a case is
+proved to break exactly one alibi, that line was only ever the killer's -
+the notebook solved the case. Now every line stands alone and every person
+is listed in the same shapes, the killer's as much as an innocent's;
+`tests/test_casebook.py` masks the names and texts and checks it, for
+every set of documents a player could hold. Setting "on post from 2200 to
+0600" beside "Level 107, 0310, through, down" is the player's work.
+
+**In the documents' own words.** A line is not a paraphrase. The writers in
+`data/silo/cases.py` compose each document out of a phrase they keep on
+the clue (`Clue.quote`) - "on post from 2200 to 0600", "home at three in
+the morning", the gate log's entry either side of the name - and the
+casebook repeats that phrase, so the two cannot drift. The test splits
+every notebook line into its times, levels and claims and finds each one
+in the text of a document of its kind that names its person, over forty
+seeds of every lie shape and thirty of the shipped corpus.
+
+The motive is the file's own phrase too (`cases.motive_of`, which writes
+the file). On a version 3 corpus the file names only those with a grudge
+or a debt against the victim, citing the event, so the notebook gives a
+motive line only to them and `SUSPECTS` lists them and nobody else - the
+persons of interest as the file has them - with the event's title as the
+motive's few words.
+
+**Derived, never kept.** `cases.casebook` turns the clue table into rows
+in the image: who, what kind of line, its text, and the flag the
+document's rule already sets when it is picked up (`libworld.Note`). The
+device reads those flags out of `FLAGS`, so the casebook adds no overlay
+byte and a save file is what it was; `World.stamp` does not see it either.
+
+**Taken, not read; documents, not testimony.** A document's flag is set
+when it is picked up, so a document read where it lies and left is not in
+the notebook, and a door's testimony comes off the card with nothing to
+record that it was heard - covering either needs overlay this was asked
+not to spend. And reading is free here in a way it is not elsewhere: a
+document taken and never `READ` is summarised by `NOTES` all the same, and
+`READ` costs a turn where `NOTES` costs none, so the notebook is a way to
+read without the clock knowing.
+
+**No pager.** The longest `NOTES` a case makes is about two dozen lines
+wrapped at 76 columns - case 7's is 22 - which a 25-line screen only just
+holds. A `-- more --` would wait on `MOS_GETKEY`, the same call the line
+editor reads with, and a scripted player (the emulator's input, the
+detective) would have its next command eaten by it, so it waits for a
+hardware session to say whether the screen needs it.
+
+| case 7, after the walkthrough, every clue held | instructions | card bytes |
+|---|---:|---:|
+| `notes`, six people and twelve lines under them | 42,030 | 0 |
+| `suspects`, five lines | 20,891 | 0 |
+
+`CASE7.bin` went from 366,899 bytes to 368,233: 1,334 bytes for the
+routines, twelve rows of nine bytes and their text. A plain move pays one
+jump more in the dispatcher and still reads nothing.
 
 ## What it does not do yet
 

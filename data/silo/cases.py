@@ -142,6 +142,14 @@ SIGHTED: frozenset[str] = frozenset()
 #: death the presence shape holds every alibi against.
 HOUR_OF_DEATH = 3
 
+#: Words the documents are written with that the casebook repeats, so a
+#: notebook line and its document are the same string and cannot drift:
+#: what the death notice found, and the gate log's entry either side of
+#: the name in it.
+FOUND = "found at 0500, natural causes per Judicial. The door was not forced"
+GATE_TIME = "0310"
+GATE_SAW = "through, down. No return logged before 0600"
+
 #: What the killer says when the door opens, by what gave them away.
 GIVEAWAY = {LOG: "The gate log. I thought nobody read the gate log.",
             ROTA: "The rota. I said I was home, and the rota had me on shift."}
@@ -229,6 +237,9 @@ class Clue:
     #: no claim held to the schedule - the duty-list shape's, which puts a
     #: name on the list whatever their shift.
     claim: Claim | None = None
+    #: What the casebook repeats of this document: the words the writer
+    #: put into `text`, from the same values, so the two cannot disagree.
+    quote: str = ""
 
 
 @dataclass
@@ -495,23 +506,34 @@ def _door_names(circle: list[Suspect]) -> dict[str, str | None]:
     return names
 
 
+def _ledger(case: Case) -> bool:
+    """A version 3 case: somebody's motive is an event, not their relation."""
+    return any(s.motive for s in case.circle)
+
+
+def motive_of(case: Case, s: Suspect) -> str | None:
+    """What the Judicial file says `s` had against the victim, or None if
+    it does not name them: version 1 gives everybody their relation's
+    motive, version 3 names only those with a grudge or a debt. The file
+    is written with this and the casebook repeats it."""
+    return s.motive if _ledger(case) else MOTIVES[s.how]
+
+
 def _write_premise(case: Case) -> None:
     """The death notice and the Judicial file, which every shape has."""
     victim = case.victim
     case.clues.append(Clue(
         NOTICE, "notice",
         f"Death notice, {case.day}th. {victim}, {case.department}, {case.shift}, "
-        f"of {case.victim_flat}: found at 0500, natural causes per Judicial. "
-        f"The door was not forced.", victim, PLACES[NOTICE]))
+        f"of {case.victim_flat}: {FOUND}.", victim, PLACES[NOTICE], quote=FOUND))
 
     # Version 3 names everybody with a motive, by name, in one form of
     # words, so the file narrows the circle and singles out nobody;
     # everybody had a motive in version 1, and its file is unchanged.
     circle = sorted(case.circle, key=lambda s: s.name)
-    if any(s.motive for s in circle):
-        quarrels = "; ".join(f"{s.name}, {s.motive}" for s in circle if s.motive)
-    else:
-        quarrels = "; ".join(f"{s.name} {MOTIVES[s.how]}" for s in circle)
+    sep = ", " if _ledger(case) else " "
+    quarrels = "; ".join(f"{s.name}{sep}{motive}" for s in circle
+                         if (motive := motive_of(case, s)) is not None)
     case.clues.append(Clue(
         FILE, "file",
         f"Judicial file on {victim}, persons of interest: {quarrels}.",
@@ -545,29 +567,24 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
     shift, and the gate log if it was not."""
     killer = next(s for s in case.circle if s.name == case.killer)
     night = libworld.on_duty(HOUR_OF_DEATH)
-    start = libworld.SHIFT_STARTS[night]
-    hours = (f"{start:02d}00 to "
-             f"{(start + libworld.SHIFT_HOURS) % 24:02d}00")
+    hours = _span(NIGHT_HOURS)
     case.shape = AT_HOME
     _write_premise(case)
 
+    said = f"home asleep at {HOUR_OF_DEATH:02d}00"
     case.clues.append(Clue(
         STATEMENT, "statement",
         f"Statement to the deputy, the {case.day + 1}th. {killer.name} of "
-        f"{killer.flat} says they were home asleep at 0300 on the night of "
+        f"{killer.flat} says they were {said} on the night of "
         f"the {case.day}th and heard nothing.",
         killer.name, PLACES[STATEMENT], alibis=killer.name,
-        claim=Claim(HOME, (HOUR_OF_DEATH,))))
+        claim=Claim(HOME, (HOUR_OF_DEATH,)), quote=said))
 
     innocents = [s for s in case.circle if s.name != killer.name]
     on_duty = [s.name for s in innocents if _at_the_hour(s) == POST]
     rng.shuffle(on_duty)
     if on_duty:
-        case.clues.append(Clue(
-            ROSTER, "roster",
-            f"Duty list, night of the {case.day}th, all departments. Logged "
-            f"on post from {hours}: {', '.join(on_duty)}. Signed by the "
-            f"dispatcher.", None, PLACES[ROSTER]))
+        case.clues.append(_roster(case, on_duty))
         case.clues.extend(Clue(ROSTER, "duty", "", None, PLACES[ROSTER],
                                alibis=n, claim=Claim(POST, NIGHT_HOURS))
                           for n in on_duty)
@@ -585,29 +602,45 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
         if caught != [killer.name]:
             raise Unfair(f"the rota contradicts {caught}, not the killer alone")
         case.breaker = ROTA
+        on_shift = f"On shift {hours}"
         case.clues.append(Clue(
             ROTA, "rota",
             f"Rota, {killer.department}, {libpresence.SHIFTS[night]}, week "
-            f"of the {case.day}th. On shift {hours}: {', '.join(rostered)}.",
-            killer.name, killer.department, accuses=killer.name))
+            f"of the {case.day}th. {on_shift}: {', '.join(rostered)}.",
+            killer.name, killer.department, accuses=killer.name, quote=on_shift))
     else:
-        case.clues.append(Clue(
-            LOG, "log",
-            f"Stair gate log, Level {case.victim_floor}, night of the "
-            f"{case.day}th. 0310: {killer.name}, through, down. No return "
-            f"logged before 0600.",
-            killer.name, PLACES[LOG], accuses=killer.name))
+        case.clues.append(_gate_log(case, killer.name))
 
     noted = [s for s in innocents if _at_the_hour(s) == HOME]
+    seen_home = "home at three in the morning"
     for index, s in enumerate(noted):
         assert s.flat is not None and s.floor is not None
         case.clues.append(Clue(
             NOTE, f"note{index + 1}",
-            f"A note in a neighbour's hand: {s.name} of {s.flat} was home at "
-            f"three in the morning on the {case.day + 1}th - the light was on "
+            f"A note in a neighbour's hand: {s.name} of {s.flat} was {seen_home} "
+            f"on the {case.day + 1}th - the light was on "
             f"and the door shut. Signed, the household next along.",
             s.name, f"Ring {s.floor}", alibis=s.name,
-            claim=Claim(HOME, (HOUR_OF_DEATH,))))
+            claim=Claim(HOME, (HOUR_OF_DEATH,)), quote=seen_home))
+
+
+def _roster(case: Case, on_duty: list[str]) -> Clue:
+    """The duty list, the same in both shapes: the night shift's hours."""
+    posted = f"on post from {_span(NIGHT_HOURS)}"
+    return Clue(ROSTER, "roster",
+                f"Duty list, night of the {case.day}th, all departments. Logged "
+                f"{posted}: {', '.join(on_duty)}. Signed by the dispatcher.",
+                None, PLACES[ROSTER], quote=posted)
+
+
+def _gate_log(case: Case, killer: str) -> Clue:
+    """The gate log's one entry, the killer going down past the victim's
+    level. The casebook's line is the level and the entry without the name."""
+    return Clue(LOG, "log",
+                f"Stair gate log, Level {case.victim_floor}, night of the "
+                f"{case.day}th. {GATE_TIME}: {killer}, {GATE_SAW}.",
+                killer, PLACES[LOG], accuses=killer,
+                quote=f"Level {case.victim_floor}, {GATE_TIME}, {GATE_SAW}")
 
 
 def schedule_says(shift: int | None, hour: int) -> str | None:
@@ -672,30 +705,23 @@ def _write_clues(rng: Random, case: Case) -> None:
         else:
             on_duty.append(s.name)
     rng.shuffle(on_duty)
-    case.clues.append(Clue(
-        ROSTER, "roster",
-        f"Duty list, night of the {case.day}th, all departments. Logged on "
-        f"post from 2200 to 0600: {', '.join(on_duty)}. Signed by the "
-        f"dispatcher.", None, PLACES[ROSTER]))
+    case.clues.append(_roster(case, on_duty))
     # One thing carries the whole list. These rows are how `survivors` reads
     # it, one alibi a name, and they have no text so nothing emits them.
     case.clues.extend(Clue(ROSTER, "duty", "", None, PLACES[ROSTER], alibis=n)
                       for n in on_duty)
 
-    case.clues.append(Clue(
-        LOG, "log",
-        f"Stair gate log, Level {case.victim_floor}, night of the {case.day}th. "
-        f"0310: {killer.name}, through, down. No return logged before 0600.",
-        killer.name, PLACES[LOG], accuses=killer.name))
+    case.clues.append(_gate_log(case, killer.name))
 
+    home = "home all night"
     for index, s in enumerate(noted):
         assert s.flat is not None and s.floor is not None
         case.clues.append(Clue(
             NOTE, f"note{index + 1}",
-            f"A note in a neighbour's hand: {s.name} of {s.flat} was home all "
-            f"night on the {case.day}th. The light was on and the door shut. "
+            f"A note in a neighbour's hand: {s.name} of {s.flat} was {home} "
+            f"on the {case.day}th. The light was on and the door shut. "
             f"Signed, the household next along.",
-            s.name, f"Ring {s.floor}", alibis=s.name))
+            s.name, f"Ring {s.floor}", alibis=s.name, quote=home))
 
 
 # --- the world -------------------------------------------------------------------
@@ -747,6 +773,7 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
                                 then=[(libworld.A_SET, flag, 0)]))
 
     world.names = _names(world, case, emitted, found)
+    world.casebook, world.known_by = casebook(case, world.names, emitted, found)
     world.sightings = case.shape in SIGHTED
     world.culprit = case.killer
     world.win_text = (f"There is a long silence at the door of {case.killer}. "
@@ -805,6 +832,76 @@ def _names(world: World, case: Case, emitted: list[Clue],
         shift=shift, work=work)
         for title, flat, shift, work in [
             (case.victim, case.victim_flat, None, None), *living]]
+
+
+#: What each document is called in the casebook, before what it says.
+LABELS = {NOTICE: "Death notice", FILE: "Judicial file", ROSTER: "Duty list",
+          LOG: "Gate log", NOTE: "A neighbour's note",
+          STATEMENT: "Their own statement", ROTA: "Rota"}
+
+#: A motive in a few words for `SUSPECTS`, each a piece of its `MOTIVES`
+#: sentence - `casebook` refuses one that is not.
+MOTIVE_SHORT: dict[str, str] = {
+    "spouse": "the flat", "housemate": "the second room",
+    "neighbour": "the water dispute", "colleague": "the post",
+    "committee": "the vote"}
+
+
+def _span(hours: tuple[int, ...]) -> str:
+    """`2200 to 0600`: a run of hours as the documents write it."""
+    return f"{hours[0]:02d}00 to {(hours[-1] + 1) % 24:02d}00"
+
+
+def _line(clue: Clue) -> str:
+    """A document's casebook line: what it is called, and its `quote`."""
+    label = f"{LABELS[ROTA]}, {clue.place}" if clue.kind == ROTA else LABELS[clue.kind]
+    return f"{label}: {clue.quote}"
+
+
+def casebook(case: Case, names: list[libworld.Name], emitted: list[Clue],
+             found: list[int]) -> tuple[list[libworld.Note], int]:
+    """`NOTES` and `SUSPECTS` for this case, and the flag that makes the
+    circle known: the Judicial file's.
+
+    Derived from the clue table: each person's motive, each alibi, and each
+    record that names them - the gate log, a rota - shown by the flag the
+    document sets when picked up, in words the document itself was written
+    with (`Clue.quote`). Every person's lines are the same kinds in the
+    same shape, the killer's as much as anybody's: the notebook puts down
+    what the documents say and never which of them disagree.
+    """
+    flag = {clue.word: f for clue, f in zip(emitted, found, strict=True)}
+    papers = {c.kind: c for c in emitted}
+    known = flag[papers[FILE].word]
+    # The document behind every alibi: the duty list's rows, one a name,
+    # carry no text, and are the list's.
+    alibi = {c.alibis: c if c.text else papers[c.kind]
+             for c in case.clues if c.alibis is not None}
+
+    def records(person: str) -> list[Clue]:
+        return [c for c in emitted if (c.kind == LOG and c.accuses == person)
+                or (c.kind == ROTA and person in c.text)]
+
+    notice = papers[NOTICE]
+    notes = [libworld.Note(0, _line(notice), flag[notice.word])]
+    for index, s in enumerate(case.circle, start=1):
+        assert names[index].title == s.name
+        # Only those the file names, in the file's words; in version 3 the
+        # few words are the event it cites, which is in them.
+        motive = motive_of(case, s)
+        if motive is not None:
+            short = s.cause if _ledger(case) and s.cause else MOTIVE_SHORT[s.how]
+            if short not in motive:
+                raise Unfair(f"the motive {short!r} is not in {motive!r}")
+            notes.append(libworld.Note(index, f"{LABELS[FILE]}: {motive}", known,
+                                       libworld.MOTIVE, short))
+        if s.name in alibi:
+            said = alibi[s.name]
+            notes.append(libworld.Note(index, _line(said), flag[said.word],
+                                       libworld.ALIBI))
+        notes.extend(libworld.Note(index, _line(c), flag[c.word])
+                     for c in records(s.name))
+    return notes, known
 
 
 def _room_for(rooms: dict[str, int], place: str) -> str:

@@ -90,6 +90,19 @@ MAX_NAMES = 32
 #: How many people a tie question lists before it says "or somebody else".
 MAX_TIE = 4
 
+#: What a casebook `Note` is to `SUSPECTS`: a suspect's motive (one a
+#: suspect, and the row that makes them one), their alibi, or a record that
+#: names them. `NOTES` lists all three alike.
+MOTIVE, ALIBI, RECORD = 0, 1, 2
+#: The longest line either listing composes, which is the device's
+#: composing buffer (`buildwho.OUT_LEN`).
+NOTE_LEN = 255
+#: What the two say when there is nothing to list, and what `SUSPECTS`
+#: says of a motive or an alibi not yet held.
+NOTES_EMPTY = "Your notebook is empty. What the documents you pick up say is noted here."
+SUSPECTS_UNKNOWN = "You do not know who the persons of interest are yet."
+NONE_HELD = "none held"
+
 #: How well a typed name fits a title: the whole name, or one word of it.
 FULL, PART = 2, 1
 
@@ -266,6 +279,32 @@ class Name:
     #: to know it. None for somebody with no shift or no workplace here.
     shift: int | None = None
     work: int | None = None
+
+
+@dataclass(frozen=True)
+class Note:
+    """One line of the casebook: what a document says about somebody, shown
+    once the player holds it. Image, never overlay - whether it shows is
+    read off `FLAGS`, which the overlay already keeps.
+
+    Every line stands alone. Nothing pairs a claim with the record that
+    breaks it: putting the two side by side is the player's work, and a
+    notebook that did it would be pointing at the killer.
+    """
+
+    #: Index into `World.names`: whose heading the line goes under.
+    who: int
+    text: str
+    #: The flag that must be set for this line to show.
+    seen: int
+    #: `MOTIVE`, `ALIBI` or `RECORD`.
+    kind: int = RECORD
+    #: A motive's few words, for `SUSPECTS`.
+    short: str | None = None
+
+    def line(self) -> str:
+        """The line as `NOTES` prints it, under its person's heading."""
+        return f"- {self.text}."
 
 
 class Who(NamedTuple):
@@ -549,6 +588,52 @@ class World:
     #: shift, and a case whose documents were not checked against that
     #: shift could have the stair contradict them (`libtravel`).
     sightings: bool = False
+    #: What `NOTES` and `SUSPECTS` can say, grouped by `Note.who` (see
+    #: `Note`). Image: derived at build time from a case's clue table, and
+    #: shown by the flags its documents set, so not in `stamp` either.
+    casebook: list[Note] = field(default_factory=list)
+    #: The flag that makes the circle known - the Judicial file, picked up -
+    #: before which `SUSPECTS` lists nobody. None in a world with no case.
+    known_by: int | None = None
+
+    def notes(self, flags: tuple[int, ...]) -> list[str]:
+        """What `NOTES` prints with `flags` set, a list entry a screen line:
+        every motive, alibi and record the documents held say, each on its
+        own line under the person it is about. Never anything not yet
+        picked up, and never which lines disagree."""
+        lines: list[str] = []
+        last = None
+        for note in self.casebook:
+            if not flags[note.seen]:
+                continue
+            if note.who != last:
+                lines.append(f"{self.names[note.who].title}:")
+                last = note.who
+            lines.append(note.line())
+        return lines or [NOTES_EMPTY]
+
+    def suspects(self, flags: tuple[int, ...]) -> list[str]:
+        """What `SUSPECTS` prints once the circle is known: a line a suspect
+        - everybody with a motive row - in one shape for all of them: the
+        motive and the first alibi held. No count of what names them and no
+        verdict: a record that names only the killer would be one, and the
+        records are under `NOTES` for the player to compare."""
+        if self.known_by is None or not flags[self.known_by]:
+            return [SUSPECTS_UNKNOWN]
+        lines = []
+        for motive in (n for n in self.casebook if n.kind == MOTIVE):
+            theirs = [n for n in self.casebook if n.who == motive.who and flags[n.seen]]
+            alibi = next((n.text for n in theirs if n.kind == ALIBI), NONE_HELD)
+            lines.append(self.suspect_line(
+                self.names[motive.who].title,
+                motive.short if flags[motive.seen] and motive.short else NONE_HELD,
+                alibi))
+        return lines
+
+    @staticmethod
+    def suspect_line(title: str, motive: str, alibi: str) -> str:
+        """One suspect, as `SUSPECTS` prints them."""
+        return f"{title}: motive {motive}; alibi {alibi}."
 
     def knows(self, name: Name, here: int, flags: tuple[int, ...]) -> bool:
         """Whether one word of `name` is enough: met, or read about."""
@@ -711,6 +796,7 @@ class World:
         self._check_lines()
         self._check_doors(set(names) | {p.name.upper() for p in self.people})
         self._check_name_list()
+        self._check_casebook()
         self._check_case()
         self._check_rules()
 
@@ -749,6 +835,44 @@ class World:
             if name.work is not None and not 0 <= name.work < len(self.rooms):
                 raise ValueError(f"{name.title!r} works in room {name.work}, "
                                  f"which does not exist")
+
+    def _check_casebook(self) -> None:
+        """Grouped by person, every row shown by a real flag, one motive a
+        suspect with its few words, and every line short enough to compose:
+        the device prints a heading each time `who` changes, so a person
+        split across the table would be headed twice, and it reads the
+        flag a row names, so `NONE` would be a byte past the flags."""
+        if self.known_by is not None and not 0 <= self.known_by < self.flags:
+            raise ValueError(f"the circle is known by flag {self.known_by}, "
+                             f"and the world reserves {self.flags}")
+        for before, note in zip([None, *self.casebook], self.casebook, strict=False):
+            if not 0 <= note.who < len(self.names):
+                raise ValueError(f"a note is about name {note.who}, and the "
+                                 f"world names {len(self.names)}")
+            if before is not None and note.who < before.who:
+                raise ValueError(f"the casebook is not grouped by person: "
+                                 f"{note.text!r} comes after name {before.who}")
+            if note.seen == NONE or not 0 <= note.seen < self.flags:
+                raise ValueError(f"{note.text!r} is shown by flag {note.seen}, "
+                                 f"and the world reserves {self.flags}")
+            if note.kind not in (MOTIVE, ALIBI, RECORD):
+                raise ValueError(f"{note.text!r} is of no kind {note.kind}")
+            if (note.kind == MOTIVE) != (note.short is not None) or note.short == "":
+                raise ValueError(f"{note.text!r}: a motive, and only a motive, "
+                                 f"has a few words for SUSPECTS")
+            if not note.text or len(note.line()) > NOTE_LEN:
+                raise ValueError(f"{note.text!r} is empty or its line is "
+                                 f"longer than {NOTE_LEN}")
+        for motive in (n for n in self.casebook if n.kind == MOTIVE):
+            theirs = [n for n in self.casebook if n.who == motive.who]
+            if sum(n.kind == MOTIVE for n in theirs) > 1:
+                raise ValueError(f"{self.names[motive.who].title!r} has two motives")
+            alibis = [n.text for n in theirs if n.kind == ALIBI] + [NONE_HELD]
+            longest = self.suspect_line(
+                self.names[motive.who].title, max(motive.short or "", NONE_HELD, key=len),
+                max(alibis, key=len))
+            if len(longest) > NOTE_LEN:
+                raise ValueError(f"{longest!r} is longer than {NOTE_LEN}")
 
     def _check_people(self, thing_names: set[str]) -> None:
         """Rooms that exist, names that are one person's and nobody else's."""
