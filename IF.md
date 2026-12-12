@@ -1662,6 +1662,28 @@ six names, and every other world's from what it was to what it was. The
 count `C_ASKED` keeps is per topic and the same for everybody, which is
 why it could not say who had been asked.
 
+**Manner, on version 3.** A suspect's temper, piety and curiosity (#141)
+pick a manner by rule - the strongest of the three at level 2 or above,
+temper first on a tie: curt, formal or rambling - and the manner adds a
+sentence after whatever they say ("They do not open the door any wider
+than that."), never a word of it. Version 1 has no traits, and its
+suspects keep the plain register. The proof masks the manner's sentence
+like a name.
+
+A manner is a fact about a person, and a temper makes a grudge likelier,
+so it was measured before it was believed. Over 200 cases of a version 3
+corpus (`--demography 3 --seed 18`):
+
+| | suspects | plain | curt | formal | rambling |
+|---|---:|---:|---:|---:|---:|
+| the killer | 200 | 11% | 58% | 16% | 15% |
+| the other motive-holders | 295 | 9% | 59% | 20% | 13% |
+| the rest of the circle | 465 | 17% | 49% | 20% | 14% |
+
+The killer is curt as often as anybody else the file names. A curt
+manner is a little likelier in somebody with a grudge than without one,
+which says "motive" and nothing more, and the file says that outright.
+
 | case 7 (`data/silo.db`, `--demography 1 --seed 18`), standing at 1000A after the walkthrough | instructions | card bytes |
 |---|---:|---:|
 | `look`, for scale | 4,873 | 0 |

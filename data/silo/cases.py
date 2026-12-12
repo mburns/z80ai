@@ -214,6 +214,10 @@ class Suspect:
     motive: str | None = None
     #: The title of the event `motive` cites, which is an article.
     cause: str | None = None
+    #: Version 3: how they answer at the door, one of `MANNERS`, picked by
+    #: `manner_of` from their temper, piety and curiosity; None for the
+    #: plain register every version 1 suspect has.
+    manner: str | None = None
 
     @property
     def shift_number(self) -> int | None:
@@ -421,9 +425,38 @@ def _suspect(db: sqlite3.Connection, name: str, how: str,
         "SELECT shift, department FROM person WHERE source = ? AND name = ?",
         (schema.SOURCE, name)).fetchone() or (None, None)
     cause, why = motive if motive is not None else (None, None)
+    manner = manner_of(_traits(db, name))
     if flat is None:
-        return Suspect(name, how, None, None, shift, department, why, cause)
-    return Suspect(name, how, flat[0], flat[1], shift, department, why, cause)
+        return Suspect(name, how, None, None, shift, department, why, cause, manner)
+    return Suspect(name, how, flat[0], flat[1], shift, department, why, cause, manner)
+
+
+def _traits(db: sqlite3.Connection, name: str) -> tuple[int, int, int] | None:
+    """Temper, piety and curiosity, as levels of 0 to 3, from a version 3
+    corpus; None from any other, or for somebody it has no row for."""
+    try:
+        row = db.execute("SELECT temper, piety, curiosity FROM trait WHERE source = ? "
+                         "AND person = ?", (schema.SOURCE, name)).fetchone()
+    except sqlite3.OperationalError:     # a corpus from before the table
+        return None
+    return None if row is None else (row[0], row[1], row[2])
+
+
+#: How somebody answers at the door, by the trait that is strongest in them.
+CURT, FORMAL, RAMBLING = "curt", "formal", "rambling"
+MANNERS = (CURT, FORMAL, RAMBLING)
+#: A trait's level (`motives.level`, 0 to 3) from which it decides a manner.
+MANNER_FROM = 2
+
+
+def manner_of(traits: tuple[int, int, int] | None) -> str | None:
+    """Temper makes somebody curt, piety formal and curiosity rambling: the
+    strongest of the three at `MANNER_FROM` or above, the first of them on a
+    tie, and the plain register below it or with no traits on record. A
+    rule, so the manner of anybody can be worked out from the corpus."""
+    if traits is None or max(traits) < MANNER_FROM:
+        return None
+    return MANNERS[traits.index(max(traits))]
 
 
 # --- making the case --------------------------------------------------------------
@@ -941,6 +974,20 @@ SHOWN_LINES: dict[str, str] = {
 }
 
 
+#: How a manner is heard: a sentence after whatever is said, never a word
+#: of what is said. Version 1 suspects have none.
+MANNER_LINES: dict[str, str] = {
+    CURT: "They do not open the door any wider than that.",
+    FORMAL: "They choose every word of it with care.",
+    RAMBLING: "They go on a while after that, about nothing much.",
+}
+
+
+def _framed(text: str, manner: str | None) -> str:
+    """An answer said in a manner: the same words, and the manner's line."""
+    return text if manner is None else f"{text} {MANNER_LINES[manner]}"
+
+
 def _night(name: str) -> str:
     """Where somebody was, before the player holds the document that says."""
     return (f"'Where I was that night is written down,' says {name}. 'Find it, "
@@ -961,6 +1008,9 @@ def interview(case: Case, names: list[libworld.Name], emitted: list[Clue],
     - **A document shown** that names them: its kind's `SHOWN_LINES`, and a
       flag of its own, taken from below `flags_from`, that the goal and the
       planner can read. A document that does not name them is `NOT_MINE`.
+
+    On a version 3 corpus each is said in the suspect's manner
+    (`manner_of`): the same words, and the manner's sentence after them.
     """
     flag = {clue.word: f for clue, f in zip(emitted, found, strict=True)}
     papers = {c.kind: c for c in emitted}
@@ -974,18 +1024,18 @@ def interview(case: Case, names: list[libworld.Name], emitted: list[Clue],
             continue                 # nowhere to be asked
         said = alibi[s.name]
         answers += [
-            libworld.Answer(index, libworld.NIGHT,
-                            f"'I was {said.quote},' says {s.name}. "
-                            f"'{WRITTEN[said.kind]}'", gate=flag[said.word]),
-            libworld.Answer(index, libworld.NIGHT, _night(s.name)),
-            libworld.Answer(index, libworld.ABOUT,
-                            f"'{case.victim}? {RELATION[s.how]}' says {s.name}.")]
+            libworld.Answer(index, libworld.NIGHT, _framed(
+                f"'I was {said.quote},' says {s.name}. '{WRITTEN[said.kind]}'",
+                s.manner), gate=flag[said.word]),
+            libworld.Answer(index, libworld.NIGHT, _framed(_night(s.name), s.manner)),
+            libworld.Answer(index, libworld.ABOUT, _framed(
+                f"'{case.victim}? {RELATION[s.how]}' says {s.name}.", s.manner))]
         for clue, thing in zip(emitted, things, strict=True):
             if clue.kind in SHOWN_LINES and s.name in clue.text:
                 shown -= 1
                 answers.append(libworld.Answer(
-                    index, libworld.SHOWN, _shown(clue, s.name), thing=thing,
-                    sets=shown))
+                    index, libworld.SHOWN, _framed(_shown(clue, s.name), s.manner),
+                    thing=thing, sets=shown))
     if shown < 0:
         raise Unfair(f"{flags_from - shown} answers want more flags than the "
                      f"world reserves")
@@ -1023,6 +1073,8 @@ def _check_interview(case: Case, world: World) -> None:
                 quote[:1].upper() + quote[1:], "QUOTE")
         for relation in RELATION.values():
             text = text.replace(relation, "RELATION")
+        for line in MANNER_LINES.values():
+            text = text.replace(f" {line}", "")
         return text
 
     shapes: dict[tuple[int, str, str], set[str]] = {}

@@ -14,6 +14,7 @@ and a claim is said only once its document is held.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import sys
 from pathlib import Path
@@ -324,6 +325,83 @@ def test_an_answer_an_ungated_one_before_it_shadows_is_refused():
 
 def test_a_world_with_no_interview_explores_as_it_did():
     assert len(worlds_mystery.mystery().explore().states) == 92_064
+
+
+# --- manner, from the traits a version 3 corpus keeps --------------------------------
+
+
+@pytest.mark.parametrize(("traits", "manner"), [
+    (None, None), ((1, 1, 1), None), ((2, 1, 1), cases.CURT), ((1, 3, 2), cases.FORMAL),
+    ((0, 1, 2), cases.RAMBLING), ((3, 3, 3), cases.CURT), ((1, 2, 2), cases.FORMAL)])
+def test_a_manner_is_the_strongest_of_temper_piety_and_curiosity(traits, manner):
+    assert cases.manner_of(traits) == manner
+
+
+#: (temper, piety, curiosity) for each of the ledger corpus's circle.
+TRAITS = {"Beth K. Moore": (3, 0, 0), "Carl T. Reyes": (0, 3, 1),
+          "Dana P. Ortiz": (1, 1, 3), "Evan R. Shaw": (1, 1, 1),
+          "Fay L. Nguyen": (2, 0, 0), "Gus W. Pratt": (0, 2, 0)}
+
+
+@pytest.fixture(scope="module")
+def mannered(tmp_path_factory) -> tuple[cases.Case, World, World]:
+    """A version 3 case whose circle has traits on record, and the same case
+    built without them."""
+    from test_cases import SOURCE, _grudges
+
+    conn = _database(tmp_path_factory.mktemp("manner"))
+    _grudges(conn)
+    plain = cases.build_world(conn, cases.generate(conn, seed=3))
+    conn.executemany("INSERT INTO trait (source, person, thrift, temper, piety, curiosity) "
+                     "VALUES (?, ?, 1, ?, ?, ?)",
+                     [(SOURCE, name, *levels) for name, levels in TRAITS.items()])
+    conn.commit()
+    case = cases.generate(conn, seed=3)
+    world = cases.build_world(conn, case)
+    conn.close()
+    return case, world, plain
+
+
+def test_on_a_version_3_case_the_manner_follows_the_traits(mannered):
+    case, _, _ = mannered
+
+    manners = {s.name: s.manner for s in case.circle}
+
+    assert manners == {name: cases.manner_of(levels) for name, levels in TRAITS.items()
+                       if name in manners}
+    assert len(set(manners.values())) >= 3
+
+
+def test_a_manner_frames_what_is_said_and_never_changes_it(mannered):
+    """Every answer is the plain one, word for word, and its manner's line
+    after it: the same claim, the same relation, the same document."""
+    case, world, plain = mannered
+    manner = {s.name: s.manner for s in case.circle}
+
+    for said_now, said_plain in zip(world.interview, plain.interview, strict=True):
+        who = world.names[said_now.who].title
+        assert dataclasses.replace(said_now, text=said_plain.text) == said_plain
+        if manner[who] is None:
+            assert said_now.text == said_plain.text
+        else:
+            assert said_now.text == f"{said_plain.text} {cases.MANNER_LINES[manner[who]]}"
+
+
+def test_the_manners_pass_the_proof_whoever_has_which(mannered):
+    case, world, _ = mannered
+
+    cases._check_interview(case, world)
+
+    killer = next(s for s in case.circle if s.name == case.killer)
+    assert killer.manner is not None
+
+
+def test_a_version_1_case_keeps_its_plain_register(shapes):
+    case, world = shapes["duty list"]
+
+    assert {s.manner for s in case.circle} == {None}
+    assert not any(line in a.text for a in world.interview
+                   for line in cases.MANNER_LINES.values())
 
 
 # --- memory, and what it costs ---------------------------------------------------------
