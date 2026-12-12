@@ -385,10 +385,15 @@ class Editor:
         return added
 
 
-#: `HELP <verb>`: the words a text answers to, and the text. `{door}`, `{thing}`
-#: and `{place}` are filled from the world, so an example is something that works
-#: there - a door mark and a room name are on any ring and any map, which is why
-#: no example names a person: that would be a name the player has not been told.
+#: The door and thing an example names, whatever the world: a door of no ring a
+#: case builds, and a thing no case has, since the player may not have found it.
+EXAMPLE_DOOR = "9000A"
+EXAMPLE_THING = "the pen"
+
+#: `HELP <verb>`: the words a text answers to, and the text. `{door}` and `{thing}`
+#: are the fixed examples above; `{place}` is filled from the world, so an example
+#: is something that works there - a room name is on any ring and any map, which is
+#: why no example names a person: that would be a name the player has not been told.
 HELP: tuple[tuple[tuple[str, ...], str], ...] = (
     (("LOOK", "L"), "LOOK (or L) says where you are and what you can see. Example: LOOK"),
     (("TAKE", "GET"), "TAKE or GET a thing that is here. Example: TAKE {thing}"),
@@ -429,12 +434,10 @@ HELP: tuple[tuple[tuple[str, ...], str], ...] = (
 
 def help_topics(world: World, verb_words: set[str]) -> list[tuple[tuple[str, ...], str]]:
     """`HELP` for this world: the topics whose verbs it has, examples filled in."""
-    door = next((upper(d.name) for d in world.doors), "600A")
-    thing = next((upper(t.name) for t in world.things), "KEY")
     place = world.rooms[0].name if world.rooms else "the stair"
     out = []
     for words, text in HELP:
         have = tuple(w for w in words if w in verb_words)
         if have:
-            out.append((have, text.format(door=door, thing=thing, place=place)))
+            out.append((have, text.format(door=EXAMPLE_DOOR, thing=EXAMPLE_THING, place=place)))
     return out

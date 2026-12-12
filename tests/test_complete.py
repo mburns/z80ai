@@ -274,7 +274,7 @@ def test_did_you_mean_is_not_a_turn_and_a_word_nobody_is_near_is():
 def test_help_and_a_verb_says_its_forms_with_an_example_from_this_world():
     out = said(small_world(), "help knock")
 
-    assert "KNOCK on a door here, or on somebody by name. Example: KNOCK 600A" in out
+    assert "KNOCK on a door here, or on somebody by name. Example: KNOCK 9000A" in out
 
 
 def test_help_with_no_verb_or_a_word_that_is_none_is_the_manual():
@@ -290,6 +290,19 @@ def test_every_verb_the_game_offers_has_a_help_text_of_its_own():
 
     assert out.count("Moving: NORTH SOUTH EAST WEST UP DOWN") == 0
     assert out.count("Example: ") == len(verbs)
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_help_for_every_verb_names_no_door_or_document_of_a_real_case(shapes, shape):  # noqa: F811
+    _, world = shapes[shape]
+    verbs = libcomplete.verbs({w for w, _ in buildif._words(world)[0]})
+    out = said(world, *(f"help {v.lower()}" for v in verbs))
+    labels = [d.name for d in world.doors] + [t.name for t in world.things]
+    named = [name for name in labels if name in out]
+
+    assert out.count("Example: ") == len(verbs)
+    assert "Example: KNOCK 9000A" in out
+    assert named == []
 
 
 # --- everything offered is accepted -------------------------------------------------
