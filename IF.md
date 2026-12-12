@@ -779,8 +779,8 @@ sentence and is impossible because `where[k]` is `CARRIED` *or* a room.
 | | bytes | |
 |---|---:|---:|
 | the search program, no world | 4,842 | |
-| carrying `worlds.silo()` | 16,737 | +11,895 |
-| carrying `worlds_mystery.mystery()` | 20,482 | +15,640 |
+| carrying `worlds.silo()` | 16,632 | +11,790 |
+| carrying `worlds_mystery.mystery()` | 20,377 | +15,535 |
 
 The first delta was 4,434 for as long as this file claimed a world costs the
 oracle binary under 5 KB. Save, restore and the archive's log took it to
@@ -791,7 +791,7 @@ nouns and `HELP` ([below](#a-name-is-a-noun)) took it from about 6 KB to
 9,567: 1.7 KB of resolver, 0.7 KB of manual, half a kilobyte of buffers.
 `GO TO` ([below](#the-stair-costs-time-not-keystrokes)) took it to 11,062:
 the route search, the walk, the stair's table and two bytes a room of
-scratch. The casebook ([below](#the-casebook)) added 833 to 11,895:
+scratch. The casebook ([below](#the-casebook)) added 728 to 11,790:
 its routines, its messages and a line of manual, and no table for a world
 with no case. That is still the small half, by a factor of three.
 The second is what people, topics, dialogue and the attention counter add
@@ -1486,17 +1486,22 @@ does not.
 > suspects
 ...
 Lisa V. Morris: motive the water dispute; alibi Duty list: on post from 2200
-to 0600; records about them held: 1.
-Richard T. Green: motive the flat; alibi A neighbour's note: home all night;
-records about them held: 0.
+to 0600.
+Richard T. Green: motive the flat; alibi A neighbour's note: home all night.
 ```
 
 A case hands the player a roster, a file, a log and notes across 144 levels,
 and nothing kept track for them. `NOTES` lists every motive, alibi and
 record in the documents they have picked up, a line each, under the person
 it is about. `SUSPECTS` waits for the Judicial file and then gives a line a
-suspect: the motive in a few words, the alibi held, and how many records
-held name them. Neither is a turn.
+suspect: the motive in a few words and the alibi held. Neither is a turn.
+
+A second version also counted the records held that named each suspect,
+and in the duty-list shape the gate log names only the killer - so the
+count was 1 on one line and 0 on the rest. It is gone; the records are
+under `NOTES`, and the test that holds every suspect to one shape now
+also takes each line apart and finds nothing left in it but the person,
+their motive and their own alibi.
 
 **It puts down what the documents say, never which of them disagree.** The
 first version stood a claim beside the record that broke it and wrote
@@ -1542,9 +1547,9 @@ hardware session to say whether the screen needs it.
 | case 7, after the walkthrough, every clue held | instructions | card bytes |
 |---|---:|---:|
 | `notes`, six people and twelve lines under them | 42,030 | 0 |
-| `suspects`, five lines | 27,921 | 0 |
+| `suspects`, five lines | 20,891 | 0 |
 
-`CASE7.bin` went from 366,899 bytes to 368,338: 1,439 bytes for the
+`CASE7.bin` went from 366,899 bytes to 368,233: 1,334 bytes for the
 routines, twelve rows of nine bytes and their text. A plain move pays one
 jump more in the dispatcher and still reads nothing.
 

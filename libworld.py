@@ -97,8 +97,6 @@ MOTIVE, ALIBI, RECORD = 0, 1, 2
 #: The longest line either listing composes, which is the device's
 #: composing buffer (`buildwho.OUT_LEN`).
 NOTE_LEN = 255
-#: The most records `SUSPECTS` counts for one person: one digit.
-MAX_RECORDS = 9
 #: What the two say when there is nothing to list, and what `SUSPECTS`
 #: says of a motive or an alibi not yet held.
 NOTES_EMPTY = "Your notebook is empty. What the documents you pick up say is noted here."
@@ -617,25 +615,25 @@ class World:
     def suspects(self, flags: tuple[int, ...]) -> list[str]:
         """What `SUSPECTS` prints once the circle is known: a line a suspect
         - everybody with a motive row - in one shape for all of them: the
-        motive, the first alibi held, and how many records held name them.
-        No verdict; comparing them is the player's work."""
+        motive and the first alibi held. No count of what names them and no
+        verdict: a record that names only the killer would be one, and the
+        records are under `NOTES` for the player to compare."""
         if self.known_by is None or not flags[self.known_by]:
             return [SUSPECTS_UNKNOWN]
         lines = []
         for motive in (n for n in self.casebook if n.kind == MOTIVE):
             theirs = [n for n in self.casebook if n.who == motive.who and flags[n.seen]]
             alibi = next((n.text for n in theirs if n.kind == ALIBI), NONE_HELD)
-            count = sum(n.kind == RECORD for n in theirs)
             lines.append(self.suspect_line(
                 self.names[motive.who].title,
                 motive.short if flags[motive.seen] and motive.short else NONE_HELD,
-                alibi, count))
+                alibi))
         return lines
 
     @staticmethod
-    def suspect_line(title: str, motive: str, alibi: str, records: int) -> str:
+    def suspect_line(title: str, motive: str, alibi: str) -> str:
         """One suspect, as `SUSPECTS` prints them."""
-        return f"{title}: motive {motive}; alibi {alibi}; records about them held: {records}."
+        return f"{title}: motive {motive}; alibi {alibi}."
 
     def knows(self, name: Name, here: int, flags: tuple[int, ...]) -> bool:
         """Whether one word of `name` is enough: met, or read about."""
@@ -869,14 +867,10 @@ class World:
             theirs = [n for n in self.casebook if n.who == motive.who]
             if sum(n.kind == MOTIVE for n in theirs) > 1:
                 raise ValueError(f"{self.names[motive.who].title!r} has two motives")
-            records = sum(n.kind == RECORD for n in theirs)
-            if records > MAX_RECORDS:
-                raise ValueError(f"{self.names[motive.who].title!r} has "
-                                 f"{records} records, and SUSPECTS counts one digit")
             alibis = [n.text for n in theirs if n.kind == ALIBI] + [NONE_HELD]
             longest = self.suspect_line(
                 self.names[motive.who].title, max(motive.short or "", NONE_HELD, key=len),
-                max(alibis, key=len), records)
+                max(alibis, key=len))
             if len(longest) > NOTE_LEN:
                 raise ValueError(f"{longest!r} is longer than {NOTE_LEN}")
 

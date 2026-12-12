@@ -211,8 +211,19 @@ def masked(line: str, titles: list[str]) -> str:
         line = line.replace(title, "NAME")
     if line.startswith("- "):
         return re.sub(r"^- [^:]+: .+\.$", "- LABEL: TEXT.", line)
-    return re.sub(r"^NAME: motive .+; alibi .+; records about them held: \d\.$",
-                  "NAME: motive M; alibi A; records about them held: N.", line)
+    return re.sub(r"^NAME: motive .+; alibi .+\.$", "NAME: motive M; alibi A.", line)
+
+
+def counted(line: str, notes: list[str]) -> str:
+    """A `SUSPECTS` line with its person, its motive's few words and its
+    alibi - which must be the person's own `NOTES` line - taken out: what
+    is left is the same words for everybody, or it carries something more
+    about them, a count among it."""
+    title, rest = line.split(": motive ", 1)
+    motive, alibi = rest.removesuffix(".").split("; alibi ", 1)
+    assert motive in (*cases.MOTIVE_SHORT.values(), libworld.NONE_HELD), line
+    assert alibi == libworld.NONE_HELD or (title, f"- {alibi}.") in blocks(notes), line
+    return line.replace(title, "").replace(motive, "").replace(alibi, "")
 
 
 @pytest.mark.parametrize("shape", SHAPES)
@@ -228,8 +239,9 @@ def test_the_killer_is_listed_in_the_same_shapes_as_everybody_else(shapes, shape
             assert {masked(line, titles) for line in notes} <= {
                 "NAME:", "- LABEL: TEXT.", libworld.NOTES_EMPTY}
             assert {masked(line, titles) for line in suspects} <= {
-                "NAME: motive M; alibi A; records about them held: N.",
-                libworld.SUSPECTS_UNKNOWN}
+                "NAME: motive M; alibi A.", libworld.SUSPECTS_UNKNOWN}
+            if suspects != [libworld.SUSPECTS_UNKNOWN]:
+                assert {counted(line, notes) for line in suspects} == {": motive ; alibi ."}
             assert not any("|" in line or "contradict" in line
                            for line in notes + suspects)
 
@@ -244,8 +256,7 @@ def test_suspects_is_one_line_a_suspect_once_the_judicial_file_is_held(shapes):
     assert before == [libworld.SUSPECTS_UNKNOWN]
     assert [line.split(": motive ")[0] for line in only_the_file] == [
         s.name for s in case.circle]
-    assert all(line.endswith("; alibi none held; records about them held: 0.")
-               for line in only_the_file)
+    assert all(line.endswith("; alibi none held.") for line in only_the_file)
 
 
 def test_an_alibi_and_a_record_are_their_own_lines_under_the_person(shapes):
