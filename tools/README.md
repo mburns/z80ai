@@ -28,6 +28,52 @@ the third dozen and it did not. Read the sentences. Then the measurement is
 `grammar_pilot.py`, five paired seeds, with the accepted dozen training-only
 the way `EXTRA` is.
 
+## `detective.py` — a model plays every seed, and says where it got stuck
+
+```bash
+python tools/detective.py --seeds 1-20 --offline            # baselines, no API
+python tools/detective.py --seeds 1-20                      # claude-haiku-5-5
+python tools/detective.py --seeds 1-5 --model claude-sonnet-5-5 --max-turns 200
+```
+
+`libplan` proves a case can be solved. It does not say whether anybody would
+*see* the solution, and the only player available at the rate the generator
+makes cases is a model. This one plays outside the game, the way `wordings.py`
+uses one: the standalone case in the emulator, one command a turn, and nothing
+a person would not have — a manual (`HELP`) and the back of the box
+(`OPENING`). Not the victim, not the circle, not the deadline's number. The
+game so far goes to the model as a conversation with prompt caching on it, so
+a turn pays full price for one screen and a cache read for the rest.
+
+A run ends at `ACCUSE`, at the deadline, at `--max-turns`, or at `quit`. Each
+seed writes a **review file** to `data/silo/detective/`: the verdict, turns
+against the walkthrough, who was accused and who did it, tokens and dollars,
+and every command the parser refused with what it said — the next dozen
+wordings, from a stranger, which is #109's other half. Then the transcript,
+ending in `quit`, so `tools/transcript.py` can replay it. Commit the review
+files, not the API calls.
+
+Every seed also reports three baselines that need no key, paired over the same
+seeds, with a 95% Wilson interval on each rate. Seeds 1 to 20, 2026-12-11:
+
+| player | solved | rate | 95% interval |
+|---|---|---|---|
+| random name from the circle | 4/19 | 21% | 9% to 43% |
+| always the spouse | 0/19 | 0% | 0% to 17% |
+| `libplan`'s walkthrough, through this harness | 19/19 | 100% | 83% to 100% |
+
+A model's solve rate means something only between the first two rows and the
+third. The script winning every seed is the harness's own test: a model that
+loses, lost. Seed 15 is refused, and that is a generator bug the sweep found
+rather than a harness one — two suspects share the flat `78 600 A`, the door
+goes to the second, and `World.check` says the killer could never be accused.
+
+The tests play a scripted player through the real emulator on
+`test_cases.py`'s hand-built corpus; the model sits behind `Player`, and
+`anthropic` is imported only when a `Claude` is made, so it stays out of
+`requirements-dev.txt` and CI never calls the API. What only a key can say —
+the solve rate, the refusals, the cost a case — is not measured here yet.
+
 ## `grammar_pilot.py` — what another dozen wordings are worth
 
 ```bash
