@@ -39,6 +39,7 @@ import buildnotes
 import buildtravel
 import buildwho
 import libagonio
+import libdoors
 import libworld
 from libagon import (
     FA_CREATE_ALWAYS,
@@ -2359,9 +2360,214 @@ def _emit_doors(b: EZ80Builder, world: World) -> None:
     b.pop_de()
     b.add_hl_de()
     b.call("LDPTR")
+    if world.doors:                  # the door's record
+        b.ld_a_hl()
+        b.or_a()
+        b.jr_nz("DS_PARTS")
+        b.inc_hl()                   # kind 0: the text, whole, is the rest
+        b.jp("DS_SAY")
+        b.label("DS_PARTS")
+        _emit_door_template(b)
+        b.ld_hl_label("DOORBUF")
+    b.label("DS_SAY")
     b.call("PRWRAP")
     b.call("PRNL")
     b.jp("TURN")
+
+
+def _door_records(world: World) -> tuple[list[libdoors.DoorParts | None], list[str]]:
+    """Which doors are written as parts, and the zones those parts name.
+
+    A door is templated when `libdoors.split` takes its text apart, and its
+    household is what `DSUBJ` always held: the first name, or nobody.
+    """
+    zones: list[str] = []
+    records: list[libdoors.DoorParts | None] = []
+    for door in world.doors:
+        parts = libdoors.split(door.text)
+        if parts is not None:
+            first = parts.names[0] if parts.names else None
+            if first != door.subject:
+                parts = None
+        if parts is not None and parts.zone not in zones:
+            zones.append(parts.zone)
+        records.append(parts)
+    if len(zones) > 255:
+        return [None] * len(records), []
+    return records, zones
+
+
+def _emit_door_template(b: EZ80Builder) -> None:
+    """Write a templated door's sentence into `DOORBUF`, from its record.
+
+    The record is `kind` (the zone's number plus one), `floor`, `silo`,
+    `letter`, `number` as a word, a count of names, then the names, each
+    ended by a NUL. `libdoors.render` is the same sentence in Python and the
+    test holds the two together, byte for byte.
+    """
+    b.push_hl()
+    b.pop_ix()                       # IX is the kind
+    b.ld_de_label("DOORBUF")
+
+    def put(label: str) -> None:
+        b.ld_hl_label(label)
+        b.call("DB_PUT")
+
+    def floor() -> None:
+        b.ld_hl_nn(0)
+        b.ld_l_ixd(1)
+        b.call("DB_NUM")
+
+    def letter() -> None:
+        b.ld_a_ixd(3)
+        b.ld_de_a()
+        b.inc_de()
+
+    put("DT_HEAD")
+    floor()
+    put("DT_SP")
+    b.ld_hl_nn(0)
+    b.ld_l_ixd(4)
+    b.ld_h_ixd(5)
+    b.call("DB_NUM")
+    put("DT_SP")
+    letter()
+    put("DT_LEVEL")
+    floor()
+    put("DT_SILO")
+    b.ld_hl_nn(0)
+    b.ld_l_ixd(2)
+    b.call("DB_NUM")
+    put("DT_RING")
+    letter()
+    put("DT_ZONE")
+    b.ld_hl_nn(0)                    # the zone's name, from its table
+    b.ld_a_ixd(0)
+    b.dec_a()
+    b.ld_l_a()
+    b.push_hl()
+    b.pop_bc()
+    b.add_hl_hl()
+    b.add_hl_bc()                    # x3
+    b.ld_bc_label("DOORZONE")
+    b.add_hl_bc()
+    b.call("LDPTR")
+    b.call("DB_PUT")
+    put("DT_STOP")
+
+    b.ld_a_ixd(6)                    # the names
+    b.or_a()
+    b.jr_nz("DT_NAMED")
+    put("DT_NOBODY")
+    b.jr("DT_DONE")
+    b.label("DT_NAMED")
+    b.ld_hl_label("DT_ONE")
+    b.dec_a()
+    b.jr_z("DT_LEAD")
+    b.ld_hl_label("DT_MANY")
+    b.label("DT_LEAD")
+    b.call("DB_PUT")
+    b.push_ix()
+    b.pop_hl()
+    b.ld_bc_nn(7)
+    b.add_hl_bc()
+    b.ld_a_ixd(6)
+    b.ld_b_a()
+    b.label("DT_NEXT")
+    b.call("DB_PUT")
+    b.inc_hl()                       # past the name's NUL
+    b.dec_b()
+    b.jr_z("DT_END")
+    b.push_hl()
+    b.ld_hl_label("DT_COMMA")
+    b.ld_a_b()
+    b.cp_n(1)
+    b.jr_nz("DT_SEP")
+    b.ld_hl_label("DT_AND")
+    b.label("DT_SEP")
+    b.call("DB_PUT")
+    b.pop_hl()
+    b.jr("DT_NEXT")
+    b.label("DT_END")
+    put("DT_PERIOD")
+    b.label("DT_DONE")
+    b.xor_a()
+    b.ld_de_a()
+
+
+def _emit_door_text(b: EZ80Builder, world: World, zones: list[str]) -> None:
+    """The routines and strings `_emit_door_template` calls."""
+    # DB_PUT: the NUL-terminated string at HL onto DE, which moves past it.
+    b.label("DB_PUT")
+    b.ld_a_hl()
+    b.or_a()
+    b.ret_z()
+    b.ld_de_a()
+    b.inc_hl()
+    b.inc_de()
+    b.jr("DB_PUT")
+
+    # DB_NUM: HL, a word, in decimal onto DE. `DB_LZ` says a digit has been
+    # written, so that a zero in front of the first is not.
+    b.label("DB_NUM")
+    b.xor_a()
+    b.ld_mem_label_a("DB_LZ")
+    for power in (10000, 1000, 100, 10):
+        b.ld_bc_nn(power)
+        b.call("DB_DIG")
+    b.ld_a_l()
+    b.add_a_n(ord("0"))
+    b.ld_de_a()
+    b.inc_de()
+    b.ret()
+
+    b.label("DB_DIG")
+    b.xor_a()
+    b.label("DB_SUB")
+    b.or_a()
+    b.sbc_hl_bc()
+    b.jr_c("DB_BACK")
+    b.inc_a()
+    b.jr("DB_SUB")
+    b.label("DB_BACK")
+    b.add_hl_bc()
+    b.ld_c_a()
+    b.or_a()
+    b.jr_nz("DB_WRITE")
+    b.ld_a_mem_label("DB_LZ")
+    b.or_a()
+    b.ret_z()                        # a leading zero
+    b.label("DB_WRITE")
+    b.ld_a_n(1)
+    b.ld_mem_label_a("DB_LZ")
+    b.ld_a_c()
+    b.add_a_n(ord("0"))
+    b.ld_de_a()
+    b.inc_de()
+    b.ret()
+
+    for label, text in (
+            ("DT_HEAD", libdoors.HEAD), ("DT_SP", " "),
+            ("DT_LEVEL", libdoors.AT_LEVEL), ("DT_SILO", libdoors.OF_SILO),
+            ("DT_RING", libdoors.RING), ("DT_ZONE", libdoors.IN_ZONE),
+            ("DT_STOP", libdoors.STOP), ("DT_NOBODY", libdoors.NOBODY),
+            ("DT_ONE", libdoors.ONE), ("DT_MANY", libdoors.MANY),
+            ("DT_COMMA", libdoors.COMMA), ("DT_AND", libdoors.AND),
+            ("DT_PERIOD", libdoors.END)):
+        b.label(label)
+        b.ascii(text)
+        b.db(0)
+    b.label("DOORZONE")
+    for index in range(len(zones)):
+        b.fixup_word(f"DZONE{index}")
+    for index, zone in enumerate(zones):
+        b.label(f"DZONE{index}")
+        b.ascii(zone)
+        b.db(0)
+    b.label("DB_LZ")
+    b.db(0)
+    b.label("DOORBUF")
+    b.ds(max(len(d.text) for d in world.doors) + 1)
 
 
 def _emit_door_tables(b: EZ80Builder, world: World) -> None:
@@ -2369,6 +2575,8 @@ def _emit_door_tables(b: EZ80Builder, world: World) -> None:
     doors, then the texts. All image."""
     if not world.doors:
         return
+    records, zones = _door_records(world)
+    _emit_door_text(b, world, zones)
     by_room: dict[int, list[int]] = {}
     for index, door in enumerate(world.doors):
         by_room.setdefault(door.room, []).append(index)
@@ -2409,11 +2617,23 @@ def _emit_door_tables(b: EZ80Builder, world: World) -> None:
                 b.fixup_word(f"DSUBJ{i}")
     for index, door in enumerate(world.doors):
         b.label(f"DDESC{index}")
-        b.ascii(door.text)
-        b.db(0)
-        if door.subject is not None:
-            b.label(f"DSUBJ{index}")
-            b.ascii(door.subject)
+        parts = records[index]
+        if parts is None:
+            b.db(0)
+            b.ascii(door.text)
+            b.db(0)
+            if door.subject is not None:
+                b.label(f"DSUBJ{index}")
+                b.ascii(door.subject)
+                b.db(0)
+            continue
+        b.db(zones.index(parts.zone) + 1)
+        b.db(parts.floor, parts.silo, ord(parts.letter),
+             parts.number & 0xFF, parts.number >> 8, len(parts.names))
+        for n, name in enumerate(parts.names):
+            if n == 0:
+                b.label(f"DSUBJ{index}")  # the household is its first name
+            b.ascii(name)
             b.db(0)
 
 
