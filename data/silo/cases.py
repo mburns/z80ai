@@ -180,6 +180,22 @@ class Unfair(ValueError):
     """A case the generator will not ship, and why."""
 
 
+#: The edges a version 3 corpus carries for a motive, from `motives.py`.
+GRUDGE, OWES = "bears_grudge_against", "owes"
+
+#: What a motive edge says, by the kind of the event behind it and the
+#: holder's part in it. Only version 3 has them.
+REASONS: dict[tuple[str, str], str] = {
+    ("Theft", "victim"): "was robbed by the deceased ({cause})",
+    ("Theft", "accused"): "went to the cells on the deceased's word",
+    ("Dispute", "party"): "quarrelled with the deceased over {cause}",
+    ("Appointment", "passed over"): "was passed over for {cause} in favour of the "
+                                    "deceased",
+    ("Sending to clean", "kin"): "blames the deceased for a cleaning in the family",
+    ("Ration loan", "borrower"): "owed the deceased {cause} and had not paid it back",
+}
+
+
 @dataclass(frozen=True)
 class Suspect:
     name: str
@@ -189,6 +205,10 @@ class Suspect:
     #: `shift_is` and `works_in`, which the presence shape reads.
     shift: str | None = None
     department: str | None = None
+    #: Version 3: what the suspect had against the victim, from a grudge or
+    #: a debt the graph carries, or None for nothing. Version 1's motive is
+    #: `MOTIVES[how]`, which everybody has.
+    motive: str | None = None
 
     @property
     def shift_number(self) -> int | None:
@@ -246,9 +266,11 @@ class Case:
                  f"{self.department} ({self.shift}), {self.victim_flat}",
                  f"  recorded as natural causes on the {self.day}th; it was not.",
                  f"  the circle ({len(self.circle)}):"]
+        ledger = any(s.motive for s in self.circle)
         for s in self.circle:
             mark = "  <- the killer" if s.name == self.killer else ""
-            lines.append(f"    {s.name:28} {s.how:10} {MOTIVES[s.how]}{mark}")
+            why = (s.motive or "no motive on file") if ledger else MOTIVES[s.how]
+            lines.append(f"    {s.name:28} {s.how:10} {why}{mark}")
         documents = [c for c in self.clues if c.text]
         lines.append(f"  the clues ({len(documents)}):")
         lines.extend(f"    {c.word:8} in {c.place:20} {c.text}" for c in documents)
@@ -307,15 +329,62 @@ def _flat(db: sqlite3.Connection, name: str) -> tuple[str, int] | None:
     return None if row is None else (row[0], row[1])
 
 
+def _has_ledger(db: sqlite3.Connection) -> bool:
+    """Whether this is a version 3 corpus with grudges and debts in it."""
+    try:
+        return bool(db.execute("SELECT EXISTS (SELECT 1 FROM grudge) "
+                          "OR EXISTS (SELECT 1 FROM debt)").fetchone()[0] == 1)
+    except sqlite3.OperationalError:     # a file from before the tables
+        return False
+
+
+def _held_against(db: sqlite3.Connection) -> dict[str, int]:
+    """Victim -> how many of the living hold a motive edge against them."""
+    return dict(db.execute(
+        "SELECT e.object, COUNT(DISTINCT e.subject) FROM edge e WHERE e.source = ? "
+        "AND e.relation IN (?, ?) AND NOT EXISTS (SELECT 1 FROM fact f "
+        "WHERE f.source = e.source AND f.subject = e.subject AND f.property = 'died') "
+        "GROUP BY e.object", (schema.SOURCE, GRUDGE, OWES)).fetchall())
+
+
+def _motives(db: sqlite3.Connection, victim: str) -> dict[str, str]:
+    """Suspect -> the motive the graph gives them against ``victim``: a live
+    grudge or an outstanding debt, said from the latest event behind it."""
+    out: dict[str, str] = {}
+    for holder, relation in db.execute(
+            "SELECT subject, relation FROM edge WHERE source = ? AND object = ? "
+            "AND relation IN (?, ?) ORDER BY subject, relation",
+            (schema.SOURCE, victim, GRUDGE, OWES)).fetchall():
+        table, us, them = (("grudge", "holder", "target") if relation == GRUDGE
+                           else ("debt", "debtor", "creditor"))
+        row = db.execute(
+            f"SELECT v.title, v.kind, v.cause, x.role FROM {table} t "
+            f"JOIN event v ON v.source = t.source AND v.id = t.cause "
+            f"JOIN participant x ON x.source = v.source AND x.event = v.id "
+            f"AND x.person = t.{us} WHERE t.source = ? AND t.{us} = ? "
+            f"AND t.{them} = ? ORDER BY t.year DESC, v.id DESC LIMIT 1",
+            (schema.SOURCE, holder, victim)).fetchone()
+        if row is None or holder in out:
+            continue
+        title, kind, cause, role = row
+        reason = REASONS.get((kind, role), "had words with the deceased")
+        out[holder] = f"{reason.format(cause=cause)}, in the {title}"
+    return out
+
+
 def _circle(db: sqlite3.Connection, rng: Random, victim: str,
-            department: str, shift: str) -> list[Suspect]:
-    """The living who were close, each once, nearest kind first."""
+            department: str, shift: str,
+            motives: dict[str, str] | None = None) -> list[Suspect]:
+    """The living who were close, each once, nearest kind first. Within a
+    kind, anybody with a motive against the victim comes first."""
     found: dict[str, str] = {}
+    motives = motives or {}
 
     def add(names: list[str], how: str, limit: int) -> None:
         picked = [n for n in names if n != victim and n not in found
                   and _alive(db, n)]
         rng.shuffle(picked)
+        picked.sort(key=lambda n: n not in motives)   # stable: v1 is unmoved
         found.update((name, how) for name in picked[:limit])
 
     add([r for (r,) in db.execute(
@@ -339,19 +408,20 @@ def _circle(db: sqlite3.Connection, rng: Random, victim: str,
         "SELECT committee_mate FROM committee_mate WHERE source = ? "
         "AND person = ?", (schema.SOURCE, victim))], "committee", 1)
 
-    suspects = [_suspect(db, name, how) for name, how in found.items()]
+    suspects = [_suspect(db, name, how, motives.get(name)) for name, how in found.items()]
     suspects.sort(key=lambda s: s.name)
     return suspects[:MAX_CIRCLE]
 
 
-def _suspect(db: sqlite3.Connection, name: str, how: str) -> Suspect:
+def _suspect(db: sqlite3.Connection, name: str, how: str,
+             motive: str | None = None) -> Suspect:
     flat = _flat(db, name)
     shift, department = db.execute(
         "SELECT shift, department FROM person WHERE source = ? AND name = ?",
         (schema.SOURCE, name)).fetchone() or (None, None)
     if flat is None:
-        return Suspect(name, how, None, None, shift, department)
-    return Suspect(name, how, flat[0], flat[1], shift, department)
+        return Suspect(name, how, None, None, shift, department, motive)
+    return Suspect(name, how, flat[0], flat[1], shift, department, motive)
 
 
 # --- making the case --------------------------------------------------------------
@@ -366,8 +436,12 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
     rng = Random(seed)
     victims = _victims(db)
     rng.shuffle(victims)
+    ledger = _has_ledger(db)
+    if ledger:
+        victims = _by_enemies(rng, victims, _held_against(db))
     for name, _died, address, department, shift in victims:
-        circle = _circle(db, rng, name, department, shift)
+        motives = _motives(db, name) if ledger else {}
+        circle = _circle(db, rng, name, department, shift, motives)
         if len(circle) < MIN_CIRCLE:
             continue
         # Accused at their own door, so the door has to mean them: a flat
@@ -375,6 +449,12 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
         # could not say which was meant.
         housed = [s for s in circle if s.flat is not None
                   and _door_names(circle).get(s.flat) == s.name]
+        if ledger:
+            # Somebody had a reason and somebody did not, or the motive
+            # tells the player nothing.
+            if all(s.motive for s in circle):
+                continue
+            housed = [s for s in housed if s.motive]
         if not housed:
             continue
         killer = rng.choice(housed)
@@ -394,6 +474,9 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
             raise Unfair(f"the clues leave {', '.join(sorted(survivors))} "
                          f"standing; a case needs one")
         return case
+    if ledger:
+        raise Unfair(f"no death this year has a circle of {MIN_CIRCLE} with a "
+                     f"motive in it and an innocent")
     raise Unfair(f"no death this year has a circle of {MIN_CIRCLE}")
 
 
@@ -412,6 +495,17 @@ def _door_names(circle: list[Suspect]) -> dict[str, str | None]:
     return names
 
 
+def _by_enemies(rng: Random, victims: list[tuple[str, int, str, str, str]],
+                held: dict[str, int]) -> list[tuple[str, int, str, str, str]]:
+    """The victims in a weighted random order, weight the number of the
+    living with a grudge or a debt against them (Efraimidis and Spirakis:
+    sort by u ** (1 / weight)). Nobody's enemy comes last, in the shuffled
+    order, and a circle with no motive in it is skipped anyway."""
+    keys = [rng.random() ** (1 / held[v[0]]) if v[0] in held else -1.0 for v in victims]
+    order = sorted(range(len(victims)), key=lambda i: -keys[i])
+    return [victims[i] for i in order]
+
+
 def _write_premise(case: Case) -> None:
     """The death notice and the Judicial file, which every shape has."""
     victim = case.victim
@@ -421,7 +515,13 @@ def _write_premise(case: Case) -> None:
         f"of {case.victim_flat}: found at 0500, natural causes per Judicial. "
         f"The door was not forced.", victim, PLACES[NOTICE]))
 
-    quarrels = "; ".join(f"{s.name} {MOTIVES[s.how]}" for s in case.circle)
+    # Version 3 names only those the graph gives a reason; everybody had one
+    # in version 1, and its file is unchanged.
+    circle = case.circle
+    if any(s.motive for s in circle):
+        quarrels = "; ".join(f"{s.name}, who {s.motive}" for s in circle if s.motive)
+    else:
+        quarrels = "; ".join(f"{s.name} {MOTIVES[s.how]}" for s in circle)
     case.clues.append(Clue(
         FILE, "file",
         f"Judicial file on {victim}, persons of interest: {quarrels}.",
@@ -863,13 +963,18 @@ def motive_report(db: sqlite3.Connection, seeds: int) -> str:
                          "AND name = 'participant'").fetchone()[0]
     if not has_log or not db.execute("SELECT COUNT(*) FROM participant").fetchone()[0]:
         return "no event log in this corpus (only --demography 3 has one)"
-    rows: list[tuple[int, int, int, int | None, float, int]] = []
+    rows: list[tuple[int, int, int, int | None, float, int, str]] = []
+    edges: list[tuple[int, int]] = []
     for seed in range(seeds):
         try:
             case = generate(db, seed)
         except Unfair:
             continue
         names = {s.name for s in case.circle}
+        against = {n for (n,) in db.execute(
+            "SELECT subject FROM edge WHERE source = ? AND object = ? "
+            "AND relation IN (?, ?)", (schema.SOURCE, case.victim, GRUDGE, OWES))}
+        edges.append((len(names & against), int(case.killer in against)))
         shared = {p for (p,) in db.execute(
             "SELECT DISTINCT b.person FROM participant a JOIN participant b "
             "ON b.source = a.source AND b.event = a.event AND b.person <> a.person "
@@ -884,10 +989,11 @@ def motive_report(db: sqlite3.Connection, seeds: int) -> str:
                                "AND person = ?", (schema.SOURCE, n)).fetchone()[0] > 0
                     for n in names)
         rows.append((len(names & shared), int(case.killer in shared), events,
-                     None if last is None else died - last, died - born, named))
+                     None if last is None else died - last, died - born, named,
+                     case.victim))
     if not rows:
         return f"0 cases from {seeds} seeds"
-    gaps = [gap for *_, gap, _, _ in rows if gap is not None]
+    gaps = [r[3] for r in rows if r[3] is not None]
     return (f"{len(rows)} cases from {seeds} seeds\n"
             f"  suspects named in an event with the victim: "
             f"{statistics.mean(r[0] for r in rows):.2f} a case, in "
@@ -898,7 +1004,12 @@ def motive_report(db: sqlite3.Connection, seeds: int) -> str:
             f"latest a median {statistics.median(gaps) if gaps else 0:.0f} years "
             f"before the death\n"
             f"  suspects named in any event: "
-            f"{statistics.mean(r[5] for r in rows):.2f} a case")
+            f"{statistics.mean(r[5] for r in rows):.2f} a case\n"
+            f"  suspects with a live grudge or debt against the victim: "
+            f"{statistics.mean(e[0] for e in edges):.2f} a case, in "
+            f"{sum(e[0] > 0 for e in edges)} cases; the killer "
+            f"{sum(e[1] for e in edges)} times\n"
+            f"  {len({r[6] for r in rows})} different victims")
 
 
 def main() -> int:
