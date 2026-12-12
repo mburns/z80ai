@@ -434,18 +434,20 @@ class Ledger:
         item.hands.append(Holding(to.index, year, None, how))
         self.held.setdefault(to.index, []).append(item.index)
 
-    def heir(self, p: Person) -> Person | None:
-        """The living spouse, then the eldest living child."""
+    def heir(self, p: Person, year: int) -> Person | None:
+        """The living spouse, then the eldest living child old enough to
+        hold anything (`generate.WORKING_AGE`)."""
         h = self.h
         if p.spouses and p.spouses[-1] in h.alive:
             return h.people[p.spouses[-1]]
-        children = sorted((h.people[i] for i in p.children if i in h.alive),
+        children = sorted((h.people[i] for i in p.children if i in h.alive
+                           and year - h.people[i].born >= g.WORKING_AGE),
                           key=lambda c: (c.born, c.index))
         return children[0] if children else None
 
     def _bequeath(self, p: Person, year: int) -> None:
         for index in list(self.held.get(p.index, ())):
-            item, heir, how = self.items[index], self.heir(p), "inherited"
+            item, heir, how = self.items[index], self.heir(p, year), "inherited"
             if heir is None and item.kind in FORBIDDEN:
                 # Whoever clears the flat finds it, and may keep quiet.
                 near = self.met(p, year)
@@ -492,8 +494,8 @@ class Ledger:
             if people[holder].died is not None or at is None:
                 continue
             if sum(x.strength(at) for x in held) >= LIVE:
-                strongest = max(held, key=lambda x: (x.strength(at), x.year))
-                edges.append((holder, GRUDGE, target, strongest.cause))
+                latest = max(held, key=lambda x: (x.year, x.cause))
+                edges.append((holder, GRUDGE, target, latest.cause))
         owed: dict[tuple[int, int], Debt] = {}
         for d in self.debts:
             if people[d.debtor].died is None and end(d.creditor) is not None and (
@@ -503,7 +505,7 @@ class Ledger:
         edges += [(i.owner, OWNS, i.title, None) for i in self.items
                   if i.owner is not None and people[i.owner].died is None]
         self.edges = sorted(edges, key=lambda e: (e[0], e[1], str(e[2])))
-        self.causes = {e[3] for e in self.edges if e[3] is not None}
+        self.causes = {e[3] for e in self.edges if e[3] is not None} | self._citable()
         self.by_holder = {}
         for e in self.edges:
             self.by_holder.setdefault(e[0], []).append(e)
@@ -511,6 +513,25 @@ class Ledger:
                      if self.items[s.item].owner == s.person
                      and people[s.person].died is None
                      and self.items[s.item].hands[-1].since == s.year]
+
+    def _citable(self) -> set[int]:
+        """The events a case's Judicial file can cite, so each is an article
+        the player can look up: for every pair of a natural death in the
+        last year anybody died and somebody alive now, with any grudge or
+        debt between them ever, either way round, the latest event behind
+        one. `cases._motives` picks the same event by the same rule - latest
+        year, then latest event."""
+        people = self.h.people
+        final = max((p.died for p in people if p.died is not None), default=None)
+        dead = {p.index for p in people if p.died == final and p.fate == g.FATES[1]}
+        latest: dict[tuple[int, int], tuple[int, int]] = {}
+        links = [(x.holder, x.target, x.year, x.cause) for x in self.grudges]
+        links += [(d.debtor, d.creditor, d.year, d.cause) for d in self.debts]
+        for a, b, year, cause in links:
+            if (a in dead and people[b].died is None) or (b in dead and people[a].died is None):
+                pair = (min(a, b), max(a, b))
+                latest[pair] = max(latest.get(pair, (year, cause)), (year, cause))
+        return {cause for _, cause in latest.values()}
 
     def of(self, p: Person) -> list[Edge]:
         """``p``'s edges, in order."""

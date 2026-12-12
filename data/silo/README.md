@@ -2589,14 +2589,13 @@ is 38,139 people.
   Cafeteria 0.02. A crewmate is named as a witness. A fatal accident names
   the dead and up to three of their crew. A cleaning names the Sheriff and
   the Judge, and since #127 the adult kin and whoever last accused the
-  cleaned. A
-  storyteller adds a notable incident every other year: a rockfall or a
-  pump failure takes a whole crew and a fire takes a corridor. Thefts,
-  disputes, ration loans and appointments are people's doing, and are
-  drawn from their traits and who they meet; see "What people keep" below.
-  Nobody under 16 is named in any role but a fire's resident. A theft once
-  accused a baby who shared the victim's flat, and `History._event` now
-  refuses that outright.
+  cleaned. A storyteller adds a notable incident every other year: a
+  rockfall or a pump failure takes a whole crew and a fire takes a
+  corridor. Thefts, disputes, ration loans and appointments are people's
+  doing, and are drawn from their traits and who they meet; see "What
+  people keep" below. Nobody under 16 is named in any role but a fire's
+  resident. A theft once accused a baby who shared the victim's flat, and
+  `History._event` now refuses that outright.
 
 Every subsystem draws from its own `Random`, seeded `seed × 1000 + i`, where
 `i` is the subsystem's place in `history.STREAMS`. Python's tuple hash is
@@ -3058,8 +3057,8 @@ adapted to a yearly tick.
   `plant.py`'s shape, but lived rather than planted. The `secret` table has
   three kinds. One is a thief holding what the theft report says was never
   recovered. One is a book or relic the Judicial register says was handed
-  in and destroyed. One is a dead parent's ration card the Supply ledger
-  says was drawn on last year. Each row is the fact and the record, in
+  in and destroyed. One is a dead spouse's or parent's ration card the
+  Supply ledger says was drawn on last year. Each row is the fact and the record, in
   words. No case reads them yet.
 
 The tables are `trait`, `item`, `possession`, `grudge` (holder, target,
@@ -3068,9 +3067,19 @@ settled, how) and `secret`. The card carries three new relations, for the
 live ones only. `bears_grudge_against` and `owes` go from a living holder to
 a target who is alive or died in the last five years, and `owns` goes from
 a living holder to a thing. Each has a lead sentence citing its event ("She
-bears a grudge against X, from the Dispute in Year 214"). A theft, dispute,
-loan or appointment becomes an article only when a live edge cites it, as
-an injury never does. Every thing is an article.
+bears a grudge against X, from the Dispute in Year 214"), the latest event
+behind the pair's grudges. A theft, dispute, loan or appointment becomes an
+article only when something cites it, as an injury never does: a live edge,
+or a case's Judicial file. For the second, every pair of one of the last
+year's natural deaths and somebody alive, with any grudge or debt between
+them ever, has its latest event made an article (`Ledger._citable`), by the
+same rule `cases._motives` picks it with. Every thing is an article.
+
+Since this went in, version 3's incident stream draws differently. Thefts
+and disputes left the storyteller's `STORY`, and `STORY_RATE` went from 1.0
+to 0.5 to keep rockfalls, fires and pump failures at the same rate, so the
+injuries and rockfalls of a given seed are not the ones #134 measured.
+Nobody is born, dies, marries, works or moves differently.
 
 At seed 18, with seeds 1 to 4 in brackets:
 
@@ -3086,49 +3095,71 @@ At seed 18, with seeds 1 to 4 in brackets:
 | things held by the living (`owns`) | 205 of 294 (202-209) |
 | secrets still kept | 54: 23 stolen, 14 kept, 17 drawn (54-64) |
 | events made articles by a live edge | 2,136 (1,932-2,077) |
+| ... and by a case's file as well | 2,253 |
 
 ### Does a case have a motive now?
 
-With a ledger in the corpus, `cases.py` changes in four places. Victims are
-still this year's natural deaths, but they come in a random order weighted
-by how many of the living hold a live grudge or debt against them
-(Efraimidis and Spirakis, u^(1/w)). Within each tier of the circle, anybody
-with a motive comes first. The killer is drawn from the suspects alone
-behind their own door (#135) who have a motive. A victim whose circle is
-all motive, or has none, is passed over, so a motive always tells the
-player something. The Judicial file names only the suspects with a motive,
-and the motive is the event behind the edge. At seed 0 it is "Nathan T.
-Miller, who went to the cells on the deceased's word, in the Theft in Year
-213 (3)", one of five. The proof is unchanged: every innocent still has an
-alibi, and `survivors` reads them as before. Version 1 has no ledger, so it
-makes the cases it made: the sheets and clues of seeds 0 to 29 on the
-version 1 database hash the same as main's, and `case7` is unmoved.
+Motive narrows the circle and the alibis decide it. Nothing a player can
+see about motive may single out the killer. With a ledger in the corpus:
 
-Over 100 seeds at seed 18 and 10,000, before (main, with #134 and #135) and
-after:
+- **A motive** is any grudge or debt ever held between the victim and a
+  suspect, either way round, faded and repaid included, read from the
+  `grudge` and `debt` tables rather than the live edges.
+- **A case needs two motive-holders** in the circle, and somebody without
+  one. Victims are this year's natural deaths in the seed's shuffled order,
+  unweighted; one whose circle does not qualify is passed over. Within each
+  tier of the circle, motive-holders come first.
+- **The killer** is drawn uniformly from the motive-holders alone behind
+  their own door (#135), not weighted toward a live grudge.
+- **The Judicial file names every motive-holder**, sorted by name, each in
+  the same words with the latest event between the two. At seed 0 that is
+  "Daniel B. Rogers, named with the deceased in the Ration loan in Year 202
+  (64), over a month's rations", and the same for Lauren K. Sanders, the
+  killer, with the loan of Year 214. It gives
+  no strength, says nothing of who held what, and does not say whether the
+  grudge is live. Every event it cites is an article, so `LOOKUP` reaches it.
+- **The proof is unchanged.** Every innocent still has an alibi, and
+  `survivors` reads them as before.
 
-| | before | after |
-|---|---:|---:|
-| cases made / refused | 100 / 0 | 100 / 0 |
-| circle | 4.6 (4 to 6) | 4.7 (4 to 6) |
-| the spouse did it | 7% | 7% |
-| suspects with a live grudge or debt against the victim, a case | 0 | 1.28 |
-| cases with one | 0 | 100 |
-| the killer has one | 0 | 100 of 100 |
-| suspects named in an event with the victim, a case | 0.01 | 1.51 |
-| victims named in any event | 58 | 100 |
-| the victim's latest event, before the death | median 29 years | median 2 years |
-| victims' mean age | 77.6 | 75.6 |
-| different victims | - | 22 |
+Version 1 has no ledger, so it makes the cases it made. The sheets and clues
+of seeds 0 to 29 on the version 1 database hash the same as main's, and
+`case7` is unmoved.
 
-So 1.28 of 4.7 suspects have a motive, and 3.4 do not. A motive cuts the
-circle by about three quarters before an alibi is read. The killer always
-has one, by construction, so a motive alone never clears a suspect who has
-one. The victims are barely younger. Natural deaths are old, and 30 of
-this year's 131 have a live grudge or debt held against them. They are no
-longer people with no history, though: their latest event is two years
-back, not 29. The pool is narrower: 22 different victims over 100 seeds,
-because only those 30 qualify.
+The first design read only the live edges, and the review measured what
+that cost. In 72 of 100 cases the file named exactly one person, and it was
+always the killer. Only 26 of the 131 deaths could be a victim, which gave
+22 different victims, one of them 12 times. Requiring two live holders would
+have left four victims.
+
+Over 100 seeds at seed 18 and 10,000, before (main, with #134 and #135), the
+first design, and now:
+
+| | before | live edges only | now |
+|---|---:|---:|---:|
+| cases made / refused | 100 / 0 | 100 / 0 | 100 / 0 |
+| circle | 4.6 (4 to 6) | 4.7 (4 to 6) | 4.8 (4 to 6) |
+| the spouse did it | 7% | 7% | 1% |
+| motive-holders in the circle | everybody | 1.28 | 2.39: 2 in 65 cases, 3 in 31, 4 in 4 |
+| the file names exactly one, the killer | - | 72 | 0 |
+| live holders in the circle | 0 | 1.28 | 0.48 |
+| the killer is a live holder | - | 100 | 21, against 20.7 by chance |
+| the killer is the only live holder | - | - | 11 of the 24 with one, against 9.7 by chance |
+| suspects named in an event with the victim | 0.01 | 1.51 | 2.39 |
+| victims named in any event | 58 | 100 | 100 |
+| the victim's latest event, before the death | median 29 years | median 2 | median 6 |
+| victims' mean age | 77.6 | 75.6 | 75.3 |
+| different victims | 70 | 22 | 44 |
+
+A door says a live grudge aloud ("I have not forgiven them"), so the live
+holders are the tell to measure. If the killer were likelier to be live,
+the door would give them away. They are not. The killer is a live holder
+in 21 cases where a uniform draw expects 20.7. In the 24 cases with exactly
+one live holder, that holder is the killer 11 times, against 9.7 expected at
+1/k. That is within the noise of 24 draws, so nothing is fixed for it. The
+spouse falls to 1%, because a spouse is rarely a party to a recorded quarrel
+or loan with their own husband or wife. Victims come back to 44 against
+main's 70. A death with fewer than two motive-holders in reach cannot be a
+case.
 
 ### What it costs
 
@@ -3136,19 +3167,20 @@ The card at seed 18, built as #134's was, with the same classifier:
 
 | | #134 | with #127 | |
 |---|---:|---:|---:|
-| `SILO.IDX` | 7,134,370 | 7,283,895 | +149,525 |
-| `SILO.DAT` | 5,208,269 | 5,827,440 | +619,171 |
-| `SILO.GRF` | 7,888,268 | 8,029,832 | +141,564 |
-| `SILO.NAM` | 756,361 | 777,133 | +20,772 |
-| edges | 541,587 over 24 relations | 551,201 over 27 | +9,614 |
-| articles | 46,030 | 48,338 | +2,308 |
-| `buildworld --floors all` | 864,938 bytes | 864,938 bytes | 0 |
-| `generate.py --demography 3` | 22.2 s, 21.8 s | 27.9 s, 27.2 s | +5.5 s |
+| `SILO.IDX` | 7,134,370 | 7,296,842 | +162,472 |
+| `SILO.DAT` | 5,208,269 | 5,873,261 | +664,992 |
+| `SILO.GRF` | 7,888,268 | 8,040,587 | +152,319 |
+| `SILO.NAM` | 756,361 | 779,284 | +22,923 |
+| edges | 541,587 over 24 relations | 551,918 over 27 | +10,331 |
+| articles | 46,030 | 48,577 | +2,547 |
+| `buildworld --floors all` | 864,938 bytes | 865,012 bytes | +74 |
+| `generate.py --demography 3` | 15.2 s, 14.8 s | 20.4 s, 20.6 s | +5.5 s |
 
 The motive edges themselves are 3,525: 2,838 grudges, 482 debts and 205
-things. The rest of the new edges, 6,089, are the events they cite:
-`took_part_in` from 2,664 to 6,739, and `event_at` from 574 to 2,588. Per
-living person, that is 14 bytes of graph and 62 of text. The first draft
+things. The rest of the new edges, 6,806, are the events they and the case
+files cite: `took_part_in` from 2,664 to 7,217, and `event_at` from 574 to
+2,827. Per living person, that is 15 bytes of graph and 67 of text. The
+generation times were taken back to back, alternating, on a quiet machine. The first draft
 named the Sheriff in every caught theft, and the Sheriff's lead came to
 17,686 bytes. The device reads 2,048 packed. A test now holds every lead
 under 2,048.
@@ -3163,20 +3195,21 @@ relations leaves them out, so version 1's cards are unchanged.
 Over the same 100 cases, `libtestimony.testify` run on the card's edges says
 this when a suspect's door is asked about the victim:
 
-| | the 128 with a motive | the 339 without |
+| | the 239 with a motive | the 244 without |
 |---|---:|---:|
-| "I have not forgiven them" | 93 | 0 |
-| "We owe them" | 12 | 0 |
-| "We are married" | 7 | 52 |
-| "Somebody from my department" | 3 | 184 |
-| committee, grandmother | 0 | 6 |
-| "Not a name I know" | 13 | 97 |
+| "I have not forgiven them" | 34 | 0 |
+| "We owe them" | 9 | 0 |
+| "We are married" | 8 | 49 |
+| "Somebody from my department" | 121 | 100 |
+| committee, class | 5 | 23 |
+| "Not a name I know" | 62 | 72 |
 
-So 105 of the 128 give their motive away at the door, in one hop. Seven are
-spouses, and family is said first. The other 16 hold more than one grudge,
-and a forward hop lands on the first edge only. That is the device's rule
-(`libtestimony.Path`), so the victim has to be their first grudge for the
-door to say it. The limit is the hop, not the data.
+So 43 of the 239 motive-holders say something at the door that the file
+does not: their grudge is live. They are no likelier to be the killer than
+the rest; see the table above. The live ones under-count, because a forward
+hop lands on the first edge only. That is the device's rule
+(`libtestimony.Path`), so a door says a grudge only when the victim is the
+first person its household holds one against.
 
 What it is not:
 
@@ -3187,10 +3220,9 @@ What it is not:
   Voice's seals (#102) do not choose among them yet.
 - **No wear, and no third offence.** Things do not wear out. A third caught
   theft is not a cleaning, for the reason above.
-- **A victim with no motive in the circle is skipped, not given one.** A
-  year with no such death would be refused, with the reason. At 10,000 none
-  of 100 seeds is, and at 600 people, the test corpus, none of the six the
-  test tries.
+- **A victim with fewer than two motives in the circle is skipped, not
+  given them.** A year with no such death would be refused, with the reason.
+  At 10,000 none of 100 seeds is.
 
 ## Reproducing it
 
