@@ -71,6 +71,7 @@ MESSAGES: dict[str, str] = {
     "WS_COMMA": ", ",
     "WS_OR": " or ",
     "WS_ELSE": " or somebody else",
+    "WS_ELSEP": " or somewhere else",
     "WS_QMARK": "?",
     "WS_LIVES": " lives at ",
     "WS_NOHOME": "Nobody can tell you where ",
@@ -102,6 +103,7 @@ def emit_tables(b: EZ80Builder, world: World) -> None:
     """`WHO_NAMES`, a row a name, then their titles and flag lists."""
     b.label("WHO_NAMES")
     for index, name in enumerate(world.names):
+        b.label(f"WHO_R{index}")     # `buildtravel`'s ENCTAB points here
         b.fixup_word(f"WHO_T{index}")
         if name.door is None:
             b.db(NONE)
@@ -132,7 +134,8 @@ def emit_ram(b: EZ80Builder) -> None:
                  "WHO_LEN", "WHO_WORDS", "WHO_FEND",
                  "WN_LEN", "WN_WORDS", "WN_FEND", "WN_LAST", "WN_NEWW",
                  "WHO_COUNT", "WHO_KIND", "WHO_ROOM", "WHO_DOOR_ID",
-                 "WHO_R", "WHO_D", "WHO_LOCAL", "WHO_WHY", "OB_LEN"):
+                 "WHO_R", "WHO_D", "WHO_LOCAL", "WHO_WHY", "OB_LEN",
+                 "WHO_PLACE"):
         b.label(name)
         b.db(0)
     for name in ("WN_PTR", "WHO_TITLE", "WHO_WORD", "WHO_T", "WHO_W",
@@ -534,11 +537,13 @@ def _emit_find(b: EZ80Builder, world: World) -> None:
     the first `MAX_TIE` titles are in WHO_LIST. `World.resolve`."""
     b.label("WHO_FIND")
     b.call("WHO_PHRASE")
-    # WHO_SEEK: the name already in WHO_BUF.
+    # WHO_SEEK: the name already in WHO_BUF. People, so a tie is "or
+    # somebody else"; `buildtravel` sets WHO_PLACE when it lists rooms.
     b.label("WHO_SEEK")
     b.xor_a()
     b.ld_mem_label_a("WHO_COUNT")
     b.ld_mem_label_a("WHO_KIND")
+    b.ld_mem_label_a("WHO_PLACE")
     b.ld_a_mem_label("WHO_WORDS")
     b.or_a()
     b.ret_z()
@@ -935,7 +940,12 @@ def _emit_say(b: EZ80Builder) -> None:
     b.ld_a_mem_label("WHO_COUNT")
     b.cp_b()
     b.jp_z("WT_END")
+    b.ld_a_mem_label("WHO_PLACE")
+    b.or_a()
     b.ld_hl_label("WS_ELSE")
+    b.jr_z("WT_ELSE")
+    b.ld_hl_label("WS_ELSEP")
+    b.label("WT_ELSE")
     b.call("OB_STR")
     b.label("WT_END")
     b.ld_hl_label("WS_QMARK")

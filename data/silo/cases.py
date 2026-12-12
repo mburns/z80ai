@@ -126,6 +126,17 @@ PLACES: dict[str, str] = {NOTICE: "Cafeteria", FILE: "Judicial",
 ON_DUTY, AT_HOME = "duty list", "home"
 SHAPES = (AT_HOME, ON_DUTY)
 
+#: The shapes whose worlds may name a suspect passed on the stair
+#: (`World.sightings`). A sighting comes from the suspect's real shift, so
+#: a shape opts in only when every document's claim has been held to that
+#: shift by `_check_schedule` - otherwise the stair can put the killer on
+#: the stair at 14:00 while the duty list has them on post all night, and
+#: an innocent's note says home when the stair says otherwise. The duty-
+#: list shape draws its roster and notes without that check, and the home
+#: shape's claims cover only the hour of death, not the hours a journey
+#: sees; so none opts in yet.
+SIGHTED: frozenset[str] = frozenset()
+
 #: The hour the gate log puts the killer on the stair, which is the hour of
 #: death the presence shape holds every alibi against.
 HOUR_OF_DEATH = 3
@@ -646,6 +657,7 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
                                 then=[(libworld.A_SET, flag, 0)]))
 
     world.names = _names(world, case, emitted, found)
+    world.sightings = case.shape in SIGHTED
     world.culprit = case.killer
     world.win_text = (f"There is a long silence at the door of {case.killer}. "
                       f"Then: '{GIVEAWAY[case.breaker]}' The deputy is "
@@ -684,17 +696,25 @@ def _names(world: World, case: Case, emitted: list[Clue],
     and the found-flags of the documents that name them - so `knock morris`
     works once a document saying Morris has been picked up, and `accuse
     lisa morris` at her door is `accuse 1000a`. Nothing per person is
-    stored that the overlay did not already hold."""
+    stored that the overlay did not already hold.
+
+    The living carry their shift and workplace too, which is what
+    `libtravel` reads to say a suspect was passed on the stair - image,
+    from the corpus at build time, so a journey reads no card. The dead
+    are passed by nobody."""
     doors = {_door_flat(world, door): index
              for index, door in enumerate(world.doors)}
-    flats = {s.name: s.flat for s in case.circle}
-    flats[case.victim] = case.victim_flat
+    rooms = {room.name: index for index, room in enumerate(world.rooms)}
+    living = [(s.name, s.flat, s.shift_number,
+               rooms.get(s.department) if s.department else None)
+              for s in case.circle]
     return [libworld.Name(
         title, door=doors.get(flat) if flat is not None else None,
         flags=tuple(flag for clue, flag in zip(emitted, found, strict=True)
-                    if title in clue.text))
-        for title, flat in [(case.victim, case.victim_flat),
-                            *((s.name, s.flat) for s in case.circle)]]
+                    if title in clue.text),
+        shift=shift, work=work)
+        for title, flat, shift, work in [
+            (case.victim, case.victim_flat, None, None), *living]]
 
 
 def _room_for(rooms: dict[str, int], place: str) -> str:

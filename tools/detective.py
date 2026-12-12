@@ -88,6 +88,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "data" / "silo")
 import cases
 
 import buildif
+import buildtravel
 import buildwho
 import libworld
 import transcript
@@ -125,7 +126,7 @@ PRICES: dict[str, Price] = {
 #: the game and checks the parser knows, so the manual cannot promise a
 #: word the game does not have.
 VERBS = ("LOOK", "INVENTORY", "TAKE", "DROP", "READ", "EXAMINE", "KNOCK",
-         "ACCUSE", "USE", "UP", "DOWN", "EAST", "WEST", "HELP")
+         "ACCUSE", "USE", "UP", "DOWN", "EAST", "WEST", "HELP", "GO")
 
 HELP = """\
 You are playing a text adventure in Silo 18, a sealed underground silo whose
@@ -135,6 +136,12 @@ game's verbs, and is not a turn.
 Moving: UP, DOWN, NORTH, SOUTH, EAST, WEST, or U, D, N, S, E, W. A door off
 the stair is marked with its department. On levels with dwellings the ring
 corridor is WEST of the stair, and EAST takes you back to the stair.
+Travel: GO TO <place> walks you there in one command - GO TO LEVEL 34, GO
+TO JUDICIAL (a department), GO TO LEVEL 107, THE RING, GO TO 1000A (a door
+mark), or GO TO <name> for the ring somebody lives on. The clock is charged
+a turn for every room on the way, exactly as walking it would be, so it
+saves commands, not time. If something happens on the way you stop there,
+and on arrival you may be told whom you passed on the stair.
 Looking: LOOK (or L) describes where you are. INVENTORY (or I) lists what
 you carry.
 Things: TAKE <thing>, DROP <thing>, READ <thing> (or EXAMINE, or X).
@@ -162,7 +169,9 @@ SYSTEM = (f"{HELP}\n\n{OPENING}\n\nReply with exactly one command for the "
 REFUSALS = (*(buildif.MESSAGES[key].rstrip("'") for key in (
     "MSGVERB", "MSGNOUN", "MSGWHAT", "MSGNOONE", "MSGNODOOR",
     "MSGACCUSEWHO", "MSGKNOCKWHAT", "MSGASKFORM")),
-    buildwho.MESSAGES["WS_NOBODY"].rstrip("'"))
+    buildwho.MESSAGES["WS_NOBODY"].rstrip("'"),
+    buildtravel.MESSAGES["GS_NOPLACE"].rstrip("'"),
+    buildtravel.MESSAGES["GS_WHERE"])
 
 #: A name that fits several people, asked back: "Which Morris: A or B?" -
 #: matched on its shape, the typed name in capitals and a colon, so "Which
