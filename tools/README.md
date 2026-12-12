@@ -229,3 +229,7 @@ archive's log depend on.
 **The `WRITTEN` line has not been run on hardware yet.** `libhost` says
 `00 C0FFEE010203` and zeros; the first Agon to run it should have its answer
 recorded here beside the `optest.py` table.
+
+## `simsilo_import.py` — SimSilo's catalog as `data/silo/simsilo.py`
+
+`python tools/simsilo_import.py [--check] SIMSILO_DIR` copies SimSilo's TOML (MIT, pinned at `3b942d58`, never `names.toml`) into a generated module the 3.10 CI can import; `--check` exits 1 if it would change, and the catalog test runs it when `SIMSILO_DIR` is set (#138).
