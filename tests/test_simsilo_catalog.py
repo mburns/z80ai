@@ -136,6 +136,7 @@ def test_silo_scalars_are_the_ones_the_plan_cites(simsilo):
     assert (silo.parts_share, silo.parts_stock_days) == (0.25, 90.0)
     assert (silo.apprentice_age, silo.apprentice_hours) == (14.0, 0.5)
     assert (silo.farm_h_per_ha_day, silo.animal_h_per_t_feed) == (37.0, 41.0)
+    assert (silo.soil_wear_per_harvest, silo.rotation_restore) == (0.02, 0.06)
     assert silo.incidents_per_year == 1.0
     assert (silo.rockfall_casualties, silo.fire_casualties) == (6, 4)
     assert silo.generator_mw == 275.0

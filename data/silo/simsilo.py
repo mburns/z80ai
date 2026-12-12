@@ -342,6 +342,9 @@ class Silo:
     farm_h_per_ha_day: float  # data/silo.toml [labor.workload] farm_h_per_ha_day
     animal_h_per_t_feed: float  # data/silo.toml [labor.workload] animal_h_per_t_feed
     parts_stock_days: float  # data/silo.toml [materials] parts_stock_days
+    soil_wear_per_harvest: float  # data/silo.toml [farming] soil_wear_per_harvest
+    rotation_restore: float  # data/silo.toml [farming] rotation_restore
+    rotation_n_fix_kg_per_ha: float  # data/silo.toml [farming] rotation_n_fix_kg_per_ha
     incidents_per_year: float  # data/silo.toml [storyteller] incidents_per_year
     rockfall_casualties: int  # data/silo.toml [storyteller] rockfall_casualties
     fire_casualties: int  # data/silo.toml [storyteller] fire_casualties
@@ -3699,6 +3702,9 @@ SILO: Silo = Silo(
     farm_h_per_ha_day=37.0,
     animal_h_per_t_feed=41.0,
     parts_stock_days=90.0,
+    soil_wear_per_harvest=0.02,
+    rotation_restore=0.06,
+    rotation_n_fix_kg_per_ha=40.0,
     incidents_per_year=1.0,
     rockfall_casualties=6,
     fire_casualties=4,
