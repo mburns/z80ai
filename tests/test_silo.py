@@ -25,6 +25,7 @@ ones version 3's history adds (issue #126) are at the end. Under version 3
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import sqlite3
 from pathlib import Path
@@ -1230,13 +1231,15 @@ def test_v3_everyone_named_in_a_report_was_alive_that_year(silo_v3):
 def test_v3_every_notable_event_is_reachable_by_the_walk(silo_v3):
     """Each participant in a notable event has a `took_part_in` edge to it,
     and it has an `event_at` edge to its place, all articles the card can
-    land on. An injury stays in the tables and is not an article."""
+    land on. An injury stays in the tables and is not an article, and nor is
+    a theft, a dispute, a loan or an appointment unless a grudge or a debt
+    on the card cites it."""
     _, schema, db = silo_v3
     source = (schema.SOURCE,)
     participants = db.execute(
         "SELECT COUNT(*) FROM participant x JOIN event v ON v.source = x.source "
-        "AND v.id = x.event WHERE x.source = ? AND v.kind <> 'Injury'",
-        source).fetchone()[0]
+        "AND v.id = x.event JOIN article a ON a.title = v.title "
+        "WHERE x.source = ?", source).fetchone()[0]
     walked = db.execute(
         "SELECT COUNT(*) FROM edge e JOIN event v ON v.source = e.source "
         "AND v.title = e.object JOIN participant x ON x.source = v.source "
@@ -1252,6 +1255,16 @@ def test_v3_every_notable_event_is_reachable_by_the_walk(silo_v3):
     assert db.execute(
         "SELECT COUNT(*) FROM event v JOIN article a ON a.title = v.title "
         "WHERE v.source = ? AND v.kind = 'Injury'", source).fetchone()[0] == 0
+    uncited = db.execute(
+        "SELECT COUNT(*) FROM event v JOIN article a ON a.title = v.title "
+        "WHERE v.source = ? AND v.kind IN ('Theft', 'Dispute', 'Ration loan', "
+        "'Appointment') AND NOT EXISTS (SELECT 1 FROM edge e WHERE e.source = v.source "
+        "AND e.relation IN ('bears_grudge_against', 'owes') "
+        "AND EXISTS (SELECT 1 FROM grudge g WHERE g.source = v.source AND g.cause = v.id "
+        "AND g.holder = e.subject AND g.target = e.object UNION ALL "
+        "SELECT 1 FROM debt d WHERE d.source = v.source AND d.cause = v.id "
+        "AND d.debtor = e.subject AND d.creditor = e.object))", source).fetchone()[0]
+    assert uncited == 0
 
 
 def test_v3_events_are_not_people(silo_v3):
@@ -1289,10 +1302,10 @@ import hashlib, sys
 sys.path[:0] = [{repo!r}, {silo!r}]
 import history
 w = history.simulate(3, 250)
-rows = [(p.name, p.born, p.died, p.spouses, p.tenancies, p.events, p.crew, p.seats)
-        for p in w.people]
-print(hashlib.sha256(repr((rows, [(e.title, e.roles) for e in w.events])).encode())
-      .hexdigest())
+rows = [(p.name, p.born, p.died, p.spouses, p.tenancies, p.events, p.crew, p.seats,
+         p.traits) for p in w.people]
+print(hashlib.sha256(repr((rows, [(e.title, e.roles) for e in w.events],
+                           w.ledger.edges, w.ledger.kept)).encode()).hexdigest())
 """
 
 
@@ -1394,7 +1407,8 @@ def _shared_flats(world) -> list:
 
 #: Roles in which somebody does something, and so must be old enough to.
 _AGENTS = ("accused", "victim", "party", "witness", "crew", "injured", "killed",
-           "cleaned", "sheriff", "judge", "transferred")
+           "cleaned", "sheriff", "judge", "transferred", "kin", "accuser",
+           "lender", "borrower", "appointed", "passed over")
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])
@@ -1597,3 +1611,196 @@ def test_every_simsilo_role_has_a_title_or_an_office(modules):
     assert added <= set(economy.ROLE_TITLE.values())
     assert len(added) == 48
     assert set(economy.TITLE_WEIGHTS_V3) <= titles - set(generate.TITLE_CAPS)
+
+
+# --- version 3: what people keep (issue #127) -----------------------------------
+
+
+@pytest.fixture(scope="session")
+def quiet(history):
+    """The same silo with incidents off: the same people, and no ledger."""
+    return history.simulate(SEED, PEOPLE, incidents=False)
+
+
+def test_v3_traits_are_the_same_with_or_without_the_incidents(lived, quiet):
+    """Traits have their own stream, so they do not move when the incident
+    and motive streams are switched off - nor does anything they decide
+    move a birth, which `test_v3_switching_incidents_off_changes_no_birth`
+    holds."""
+    assert [p.traits for p in lived.people] == [p.traits for p in quiet.people]
+    assert quiet.ledger is not None and quiet.ledger.grudges == []
+
+
+def test_v3_traits_follow_the_parents(lived):
+    """A child is the mid-parent plus N(0, 0.08), so the two correlate
+    strongly, trait by trait; founders' traits are drawn at sd 0.15."""
+    import statistics
+
+    people = lived.people
+    children = [p for p in people if p.father is not None and p.mother is not None]
+    assert len(children) > 1000
+    for t in range(4):
+        mid = [(people[c.father].traits[t] + people[c.mother].traits[t]) / 2
+               for c in children]
+        assert statistics.correlation(mid, [c.traits[t] for c in children]) > 0.6
+    values = [x for p in people for x in p.traits]
+    assert (min(values), max(values)) >= (0.05, 0.05)
+    assert max(values) <= 0.95
+
+
+def test_v3_traits_are_written_as_levels(silo_v3):
+    _, schema, db = silo_v3
+    people, low, high = db.execute(
+        "SELECT COUNT(*), MIN(MIN(thrift, temper, piety, curiosity)), "
+        "MAX(MAX(thrift, temper, piety, curiosity)) FROM trait WHERE source = ?",
+        (schema.SOURCE,)).fetchone()
+    assert (low, high) == (0, 3)
+    assert people == db.execute("SELECT COUNT(*) FROM person WHERE source = ?",
+                                (schema.SOURCE,)).fetchone()[0]
+
+
+def test_v3_an_heir_is_alive_and_the_spouse_or_a_child(lived):
+    """At a holder's death a thing goes to the living spouse, else the eldest
+    living child, else the store."""
+    people = lived.people
+    passed = [(item.title, before, after) for item in lived.ledger.items
+              for before, after in zip(item.hands, item.hands[1:], strict=False)
+              if after.how == "inherited"]
+    assert len(passed) > 5
+    wrong = [(title, before.person, after.person) for title, before, after in passed
+             if people[before.person].died != after.since
+             or not (people[after.person].died is None
+                     or people[after.person].died > after.since)
+             or after.person not in (*people[before.person].spouses,
+                                     *people[before.person].children)]
+    assert wrong == []
+
+
+def test_v3_no_thing_is_held_by_two_people_at_once(silo_v3):
+    _, schema, db = silo_v3
+    rows = db.execute("SELECT item, person, since, until FROM possession "
+                      "WHERE source = ? ORDER BY item, since, until IS NULL",
+                      (schema.SOURCE,)).fetchall()
+    assert len(rows) > 10
+    overlapping = [(a["item"], a["person"], b["person"]) for a, b in itertools.pairwise(rows)
+                   if a["item"] == b["item"] and (a["until"] is None or a["until"] > b["since"])]
+    assert overlapping == []
+    assert db.execute(
+        "SELECT COUNT(*) FROM possession x JOIN person p ON p.source = x.source "
+        "AND p.name = x.person WHERE x.source = ? AND x.until IS NULL "
+        "AND p.died IS NOT NULL", (schema.SOURCE,)).fetchone()[0] == 0
+
+
+def test_v3_the_owns_edge_is_the_open_holding(silo_v3):
+    _, schema, db = silo_v3
+    edges = set(db.execute("SELECT subject, object FROM edge WHERE source = ? "
+                           "AND relation = 'owns'", (schema.SOURCE,)).fetchall())
+    open_ = set(db.execute("SELECT person, item FROM possession WHERE source = ? "
+                           "AND until IS NULL", (schema.SOURCE,)).fetchall())
+    assert edges and {tuple(r) for r in edges} == {tuple(r) for r in open_}
+
+
+@pytest.mark.parametrize("table, us, them", [("grudge", "holder", "target"),
+                                              ("debt", "debtor", "creditor")])
+def test_v3_a_grudge_or_a_debt_is_caused_by_an_event_naming_both(silo_v3, table, us, them):
+    """Except a cleaning's kin, who are in its report as `kin` and blame the
+    accuser or the Sheriff, who is in it too."""
+    _, schema, db = silo_v3
+    total = db.execute(f"SELECT COUNT(*) FROM {table} WHERE source = ?",
+                       (schema.SOURCE,)).fetchone()[0]
+    assert total > 50
+    assert db.execute(
+        f"SELECT COUNT(*) FROM {table} t WHERE t.source = ? AND NOT ("
+        f"EXISTS (SELECT 1 FROM participant x WHERE x.source = t.source "
+        f"AND x.event = t.cause AND x.person = t.{us}) AND "
+        f"EXISTS (SELECT 1 FROM participant x WHERE x.source = t.source "
+        f"AND x.event = t.cause AND x.person = t.{them}))",
+        (schema.SOURCE,)).fetchone()[0] == 0
+    assert db.execute(
+        f"SELECT COUNT(*) FROM {table} t JOIN event v ON v.source = t.source "
+        f"AND v.id = t.cause WHERE t.source = ? AND v.year <> t.year",
+        (schema.SOURCE,)).fetchone()[0] == 0
+
+
+def test_v3_grudges_form_only_between_people_who_meet(lived):
+    """Every party to a theft, a dispute or a loan is an adult the other
+    sees: the check is the one `Ledger.met` makes, read back off the report
+    by its kind, so here it is only that nobody is a child and nobody is
+    named twice."""
+    import motives
+
+    kinds = set(motives.KINDS)
+    for e in lived.events:
+        if e.kind in kinds:
+            people = [i for i, _ in e.roles]
+            assert len(people) == len(set(people)), e.title
+            assert all(e.year - lived.people[i].born >= 16 for i in people), e.title
+
+
+def test_v3_a_live_grudge_edge_is_held_by_the_living_and_cites_an_article(silo_v3):
+    _, schema, db = silo_v3
+    source = (schema.SOURCE,)
+    edges = db.execute("SELECT COUNT(*) FROM edge WHERE source = ? AND relation IN "
+                       "('bears_grudge_against', 'owes')", source).fetchone()[0]
+    assert edges > 10
+    assert db.execute(
+        "SELECT COUNT(*) FROM edge e JOIN person p ON p.source = e.source "
+        "AND p.name = e.subject WHERE e.source = ? AND e.relation IN "
+        "('bears_grudge_against', 'owes') AND p.died IS NOT NULL", source).fetchone()[0] == 0
+    # The edge's object is a person, and the cause is an article the walk
+    # reaches from both of them.
+    assert db.execute(
+        "SELECT COUNT(*) FROM grudge g JOIN edge e ON e.source = g.source "
+        "AND e.subject = g.holder AND e.object = g.target "
+        "AND e.relation = 'bears_grudge_against' JOIN event v ON v.source = g.source "
+        "AND v.id = g.cause WHERE g.source = ? "
+        "AND EXISTS (SELECT 1 FROM article a WHERE a.title = v.title)",
+        source).fetchone()[0] > 0
+
+
+def test_v3_no_lead_outgrows_what_the_device_reads(silo_v3):
+    """The device reads 2,048 packed bytes of an article. The first draft
+    named the Sheriff in every theft report, and at 10,000 the Sheriff's
+    lead was 17,686 bytes of 'named in the report of the Theft'."""
+    _, schema, db = silo_v3
+    assert db.execute("SELECT MAX(length(lead)) FROM article WHERE source = ?",
+                      (schema.SOURCE,)).fetchone()[0] < 2048
+
+
+def test_v3_a_secret_is_a_held_thing_and_a_record_against_it(silo_v3):
+    _, schema, db = silo_v3
+    rows = db.execute(
+        "SELECT s.person, s.kind, s.subject, s.fact, s.record, x.person AS holder "
+        "FROM secret s LEFT JOIN possession x ON x.source = s.source "
+        "AND x.item = s.subject AND x.until IS NULL WHERE s.source = ?",
+        (schema.SOURCE,)).fetchall()
+    for r in rows:
+        assert r["holder"] == r["person"]
+        assert r["subject"] in r["fact"] and r["subject"] in r["record"]
+        assert r["kind"] in ("stolen", "kept", "drawn")
+
+
+def test_v3_every_case_has_a_motive_and_an_innocent_without_one(silo_v3):
+    """The victim is chosen for the grudges held against them, the killer is
+    one who held one, and somebody in the circle had none - so a motive
+    tells the player something. The proof is unchanged: everybody else
+    still has an alibi."""
+    import cases
+
+    def case_or_none(seed):
+        try:
+            return cases.generate(db, seed)
+        except cases.Unfair:
+            return None
+
+    _, _, db = silo_v3
+    made = [c for c in map(case_or_none, range(6)) if c is not None]
+    assert made
+    for case in made:
+        killer = next(s for s in case.circle if s.name == case.killer)
+        assert killer.motive
+        assert any(s.motive is None for s in case.circle)
+        assert case.survivors() == {case.killer}
+        dossier = next(c.text for c in case.clues if c.kind == cases.FILE)
+        for s in case.circle:
+            assert (s.name in dossier) == (s.motive is not None)

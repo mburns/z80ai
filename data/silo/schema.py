@@ -203,6 +203,78 @@ CREATE TABLE IF NOT EXISTS participant (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS participant_person ON participant (source, person);
+
+-- What people keep (`motives.py`), version 3 only like the three above.
+-- Traits are levels of 0 to 3. A grudge's strength in year y is
+-- weight * 0.5 ^ ((y - year) / motives.HALF_LIFE), and `cause` is an `event`
+-- id; the card carries a `bears_grudge_against` or `owes` edge only for the
+-- live ones, and an `owns` edge for each thing's present holder.
+CREATE TABLE IF NOT EXISTS trait (
+    source    TEXT NOT NULL,
+    person    TEXT NOT NULL,
+    thrift    INTEGER NOT NULL,
+    temper    INTEGER NOT NULL,
+    piety     INTEGER NOT NULL,
+    curiosity INTEGER NOT NULL,
+    PRIMARY KEY (source, person)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS item (
+    source TEXT NOT NULL,
+    title  TEXT NOT NULL,
+    kind   TEXT NOT NULL,
+    PRIMARY KEY (source, title)
+) STRICT, WITHOUT ROWID;
+
+-- Every holding of every item, half-open like `tenancy`; `how` is how it
+-- came to them: founding, inherited, found, issued (from the store) or stolen.
+CREATE TABLE IF NOT EXISTS possession (
+    source TEXT NOT NULL,
+    item   TEXT NOT NULL,
+    person TEXT NOT NULL,
+    since  INTEGER NOT NULL,
+    until  INTEGER,
+    how    TEXT NOT NULL,
+    PRIMARY KEY (source, item, since, person),
+    FOREIGN KEY (source, item) REFERENCES item (source, title)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS grudge (
+    source TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    target TEXT NOT NULL,
+    year   INTEGER NOT NULL,
+    cause  INTEGER NOT NULL,
+    weight REAL NOT NULL,
+    PRIMARY KEY (source, holder, target, cause),
+    FOREIGN KEY (source, cause) REFERENCES event (source, id)
+) STRICT, WITHOUT ROWID;
+
+-- A ration loan, outstanding until `settled`: repaid, or a death.
+CREATE TABLE IF NOT EXISTS debt (
+    source   TEXT NOT NULL,
+    debtor   TEXT NOT NULL,
+    creditor TEXT NOT NULL,
+    year     INTEGER NOT NULL,
+    cause    INTEGER NOT NULL,
+    settled  INTEGER,
+    how      TEXT,
+    PRIMARY KEY (source, cause),
+    FOREIGN KEY (source, cause) REFERENCES event (source, id)
+) STRICT, WITHOUT ROWID;
+
+-- A fact the graph holds and a record that says otherwise, kept by `person`
+-- about `subject`: `plant.py`'s shape, lived rather than planted.
+CREATE TABLE IF NOT EXISTS secret (
+    source  TEXT NOT NULL,
+    person  TEXT NOT NULL,
+    kind    TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    year    INTEGER NOT NULL,
+    fact    TEXT NOT NULL,
+    record  TEXT NOT NULL,
+    PRIMARY KEY (source, person, kind, subject)
+) STRICT, WITHOUT ROWID;
 """
 
 #: Full-text over the leads, for finding a person by name the way `oracle.py`

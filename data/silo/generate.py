@@ -110,6 +110,8 @@ import libgraph
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Iterator, Sequence
 
+    from motives import Ledger
+
 DB_PATH = Path(__file__).resolve().parent.parent / "silo.db"
 
 # --- geography ----------------------------------------------------------------
@@ -350,6 +352,8 @@ class Person:
         default_factory=list)
     #: (index into `World.events`, role) for every event that names them.
     events: list[tuple[int, str]] = field(default_factory=list)
+    #: `motives.TRAITS`, each in [0, 1].
+    traits: tuple[float, ...] = ()
 
     @property
     def name(self) -> str:
@@ -411,6 +415,8 @@ class World:
         self.census: list[tuple[int, int, int, int]] = []
         #: Version 3: person index -> the year they joined their crew.
         self.crew_joined: dict[int, int] = {}
+        #: Version 3: possessions, grudges, debts and secrets.
+        self.ledger: Ledger | None = None
 
     def __len__(self) -> int:
         return len(self.people)
