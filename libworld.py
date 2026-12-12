@@ -252,14 +252,23 @@ SHIFT_STARTS: tuple[int, ...] = (6, 14, 22)
 SHIFT_HOURS = 8
 
 
+#: Where the device's clock stops. Time of day stops with it: 65,535 turns
+#: is 682 days of quarter hours, and the hour on the wall stays where it
+#: was. `hour_of` and `day_of` stop there too. `explore(cycle=True)` does
+#: not - it keeps only the turn modulo the day once past the last deadline,
+#: so it cannot know when 65,535 arrives - and the difference needs a game
+#: 65,535 commands long to show.
+CLOCK_TOP = 0xFFFF
+
+
 def hour_of(turn: int) -> int:
     """The hour on the silo's clock after `turn` turns, 0 to 23."""
-    return (START_HOUR + turn // TURNS_PER_HOUR) % 24
+    return (START_HOUR + min(turn, CLOCK_TOP) // TURNS_PER_HOUR) % 24
 
 
 def day_of(turn: int) -> int:
     """Whole days since midnight before the game opened."""
-    return (START_HOUR * TURNS_PER_HOUR + turn) // DAY
+    return (START_HOUR * TURNS_PER_HOUR + min(turn, CLOCK_TOP)) // DAY
 
 
 def on_duty(hour: int) -> int:
@@ -1052,9 +1061,11 @@ class World:
         So the default is the second: `reach` stays the ceiling it already
         is - every shift comes round, so `C_SHIFT` never makes a rule dead -
         and the exact search is bounded at `horizon` turns, one shift if a
-        shift-reading world names none. Inside the horizon it is exact, and
-        `solve` returns `None` meaning "not within `horizon` turns" and
-        nothing stronger. `libplan` is the instrument past that: it steps,
+        shift-reading world names none. Inside the horizon it is exact; the
+        `Search` it returns records the cut in `cut_at`, so its `solve`'s
+        `None` and everything `unseen` lists mean "not within `horizon`
+        turns" and nothing stronger - `Search.unreached` is the phrase, and
+        `buildif.fair_play` reports it. `libplan` is the instrument past that: it steps,
         and stepping a cycle costs nothing. `cycle=True` asks for the first
         anyway - the clock counting round the day past the last deadline,
         exact and complete, for a world small enough to pay 96 times over.
@@ -1096,10 +1107,12 @@ class World:
         parents: dict[_State, tuple[_State, str] | None] = {start: None}
         order: list[_State] = [start]
         queue = [start]
+        cut_at: int | None = None
         while queue:
             state = queue.pop(0)
             if horizon is not None and state.turn >= horizon:
-                continue                 # the edge of the bounded search
+                cut_at = horizon         # the edge of the bounded search
+                continue
             for command, successor in self._moves(state, cap, seen_msgs,
                                                   spoken, clock_cap, log_cap,
                                                   settled):
@@ -1115,7 +1128,7 @@ class World:
                 queue.append(successor)
 
         return Search(world=self, parents=parents, states=order,
-                      printed=seen_msgs, spoken=spoken)
+                      printed=seen_msgs, spoken=spoken, cut_at=cut_at)
 
     # --- the exact model, one command at a time ---------------------------------
 
@@ -1478,13 +1491,27 @@ class Search:
     printed: set[int]
     #: Line indices some reachable state speaks.
     spoken: set[int]
+    #: The horizon the search stopped at, if it stopped any state there.
+    #: None means it ran out of states on its own and every answer below is
+    #: exact; a number means "not reached" is only "not within this many
+    #: turns", and `unreached` says it that way.
+    cut_at: int | None = None
+
+    @property
+    def unreached(self) -> str:
+        """How to say "not found": unreachable, or not within the horizon."""
+        if self.cut_at is None:
+            return "unreachable"
+        return f"not reached within {self.cut_at} turns"
 
     def solve(self) -> list[str] | None:
         """The shortest sequence of commands that satisfies the goal.
 
         `None` means the goal is unreachable, which is the bug this exists to
-        find: a game that looks finished, plays for an hour and cannot be won.
-        A world with no goal is not solvable-or-not, so it returns `[]`.
+        find: a game that looks finished, plays for an hour and cannot be won
+        - when `cut_at` is None. When a horizon cut the search it means only
+        that no walkthrough finishes within `cut_at` turns; `unreached` says
+        which. A world with no goal is not solvable-or-not, so it returns `[]`.
         """
         if not self.world.goal:
             return []
@@ -1509,6 +1536,11 @@ class Search:
         The practical fair-play bug is not an unwinnable game - that one gets
         noticed. It is a clue behind a door that never opens, which reads to
         the player as the author having been unfair when they were only wrong.
+
+        With `cut_at` set, "no reachable state" is "no state within `cut_at`
+        turns": a rule on a shift that has not come round yet is listed here
+        and is not dead. `unreached` is the word for it, and `dead_rules` is
+        the check that can call a rule dead.
         """
         world = self.world
         visited = {s.here for s in self.states}

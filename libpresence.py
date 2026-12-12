@@ -124,11 +124,19 @@ def whereabouts(shift: int | None, turn: int, doc: int) -> str:
     return HOME
 
 
-def place(kind: str, works_in: str | None, lives_at: str | None) -> str | None:
-    """The title of where `kind` is, from the person's own edges. An errand
-    is somewhere on the stair, which is no title at all."""
-    return {WORK: works_in, CAFETERIA: CAFETERIA_TITLE, HOME: lives_at,
-            ERRAND: None}[kind]
+def place(kind: str, edges: Mapping[str, str],
+          located_in: Mapping[str, str]) -> str | None:
+    """Where `kind` puts somebody, from their own edges: at work, the level
+    their `works_in` is `located_in`; eating, the Cafeteria's level; at
+    home, their `lives_at`. An errand is somewhere on the stair, which is
+    no title at all, and so is an edge the person does not have."""
+    if kind == WORK:
+        return located_in.get(edges.get("works_in", ""))
+    if kind == CAFETERIA:
+        return located_in.get(CAFETERIA_TITLE)
+    if kind == HOME:
+        return edges.get("lives_at")
+    return None
 
 
 def household_out(edges: list[tuple[int, int, int]], relations: list[str],

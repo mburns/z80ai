@@ -10,6 +10,7 @@ thing typed sees turn 1. Issue #101, steps two and three.
 
 from __future__ import annotations
 
+import random
 import sqlite3
 from pathlib import Path
 
@@ -106,13 +107,22 @@ def test_the_changeover_eats_and_only_the_waking_day_runs_errands():
     assert libpresence.away_mask(3) == 0b100
 
 
-def test_whereabouts_is_a_pure_function_of_who_and_when():
-    first = [libpresence.whereabouts(1, t, 1234) for t in range(400)]
-    again = [libpresence.whereabouts(1, t, 1234) for t in range(400)]
-    assert first == again
-    assert {libpresence.whereabouts(1, t, 1234) for t in range(32, 64)} == {"work"}
-    assert libpresence.whereabouts(0, 32, 1234) == "cafeteria"
-    assert libpresence.whereabouts(0, 64, 1234) == "home"       # 2200, asleep
+def test_a_second_shift_day_hour_by_hour():
+    """Document 77 on Second Shift, from 0600: home, an errand at 1100 by
+    the hash, at work 1400 to 2200, eating at 2200, home after. Pinned, so
+    a change to the hash or the table shows here before it shows on a
+    door."""
+    day = "".join(libpresence.whereabouts(1, hour * 4, 77)[0]
+                  for hour in range(24))
+    assert day == "hhhhhehhwwwwwwwwchhhhhhh"
+
+
+def test_the_clock_stops_at_its_top_and_the_hour_with_it():
+    """The device saturates `CLOCK` at 65,535 and its time of day freezes;
+    the reference does the same rather than keep cycling."""
+    top = libworld.CLOCK_TOP
+    assert libworld.hour_of(top + 500) == libworld.hour_of(top)
+    assert libworld.day_of(top + 500) == libworld.day_of(top)
 
 
 def test_somebody_off_shift_runs_an_errand_about_one_hour_in_eight():
@@ -121,37 +131,47 @@ def test_somebody_off_shift_runs_an_errand_about_one_hour_in_eight():
     assert 0.08 < out / (200 * 12) < 0.18
 
 
-def test_the_place_is_the_persons_own_edge():
-    assert libpresence.place("work", "Mechanical", "2 600 A") == "Mechanical"
-    assert libpresence.place("home", "Mechanical", "2 600 A") == "2 600 A"
-    assert libpresence.place("cafeteria", "Mechanical", "2 600 A") == "Cafeteria"
-    assert libpresence.place("errand", "Mechanical", "2 600 A") is None
+def test_the_place_is_the_persons_own_edges():
+    edges = {"works_in": "Mechanical", "lives_at": "2 600 A"}
+    located_in = {"Mechanical": "Level 2", "Cafeteria": "Level 1"}
+    assert libpresence.place("work", edges, located_in) == "Level 2"
+    assert libpresence.place("home", edges, located_in) == "2 600 A"
+    assert libpresence.place("cafeteria", edges, located_in) == "Level 1"
+    assert libpresence.place("errand", edges, located_in) is None
+    assert libpresence.place("work", {}, located_in) is None
 
 
 def test_on_the_shipped_corpus_everybody_on_shift_is_at_their_department():
-    """Matching the stored edges, not a table beside them: everybody housed
-    in `data/silo.db`, at a turn inside their own shift, is where `works_in`
-    says, and two hours after it ends is at home or on an errand."""
+    """Against the stored edges: everybody housed in `data/silo.db`, three
+    hours into their own shift, is on the level the database's
+    `located_in` gives their department - joined here in SQL, apart from
+    `place` - and two hours after it ends is at their `lives_at` or out on
+    an errand."""
     db_path = Path(__file__).resolve().parent.parent / "data" / "silo.db"
     if not db_path.exists():
         pytest.skip(f"no database at {db_path}")
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     rows = db.execute(
-        "SELECT l.subject, l.object, w.object, s.object FROM edge l "
+        "SELECT l.object, w.object, s.object, d.object FROM edge l "
         "JOIN edge w ON w.subject = l.subject AND w.relation = 'works_in' "
         "JOIN edge s ON s.subject = l.subject AND s.relation = 'shift_is' "
+        "JOIN edge d ON d.subject = w.object AND d.relation = 'located_in' "
         "WHERE l.relation = 'lives_at'").fetchall()
+    located_in = dict(db.execute(
+        "SELECT subject, object FROM edge WHERE relation = 'located_in'"))
     db.close()
     assert len(rows) > 2000
-    for doc, (_, flat, dept, shift) in enumerate(rows):
+    for doc, (flat, dept, shift, level) in enumerate(rows):
+        edges = {"works_in": dept, "lives_at": flat}
         n = SHIFT_TITLES.index(shift)
         start = (libworld.SHIFT_STARTS[n] - libworld.START_HOUR) % 24
         during = (start + 3) * libworld.TURNS_PER_HOUR
         after = (start + libworld.SHIFT_HOURS + 2) * libworld.TURNS_PER_HOUR
+        assert level.startswith("Level ")
         assert libpresence.place(libpresence.whereabouts(n, during, doc),
-                                 dept, flat) == dept
+                                 edges, located_in) == level
         assert libpresence.place(libpresence.whereabouts(n, after, doc),
-                                 dept, flat) in (flat, None)
+                                 edges, located_in) in (flat, None)
 
 
 # --- C_SHIFT --------------------------------------------------------------------------
@@ -207,8 +227,38 @@ def test_explore_on_a_shift_world_is_bounded_at_one_shift_by_default():
     world.goal = [(libworld.C_SHIFT, 1)]
     assert world.explore().solve() == ["look"] * 32
     world.goal = [(libworld.C_SHIFT, 2)]
-    assert world.explore().solve() is None          # not inside the horizon
+    search = world.explore()
+    assert search.solve() is None                   # not inside the horizon
+    assert search.unreached == "not reached within 32 turns"
     assert world.explore(cycle=True).solve() == ["look"] * 64
+
+
+def test_a_rule_on_a_later_shift_is_late_not_dead():
+    """The world the review found: one rule on `SHIFT 2`, which the bounded
+    search cannot reach and the cycle can. The search says it was cut, and
+    the build reports "not reached within 32 turns" rather than
+    "unreachable" - and does not refuse a world it cannot prove unwinnable."""
+    world = shift_world()
+    world.rules[0].when = [(libworld.C_SHIFT, 2)]
+    world.goal = [(libworld.C_SHIFT, 2)]
+
+    bounded, exact = world.explore(), world.explore(cycle=True)
+    assert bounded.cut_at == 32 and exact.cut_at is None
+    assert bounded.unseen()["rules"] == ["rule 0"]
+    assert exact.unseen()["rules"] == []
+    assert exact.unreached == "unreachable"
+
+    report = "\n".join(buildif.fair_play(world))
+    assert "within 32 turns" in report
+    assert "not reached within 32 turns rules: rule 0" in report
+    assert "unreachable" not in report
+
+
+def test_an_exact_search_still_refuses_an_unwinnable_world():
+    world = World(rooms=[Room("A", "a")], things=[],
+                  goal=[(libworld.C_FLAG, 0)])
+    with pytest.raises(SystemExit, match="not reachable"):
+        buildif.fair_play(world)
 
 
 def test_shift_out_of_range_is_refused():
@@ -248,23 +298,44 @@ def test_at_night_the_mixed_household_answers(card):
     assert AWAY not in said[2]
 
 
-def test_the_device_agrees_with_the_reference_on_every_door(card):
+def device_against_reference(card, commands: list[str]) -> tuple[list[bool], list[bool], set[int]]:
+    """What the device said at each door ask, what the reference says, and
+    the hours they were asked at. A command reads the turns taken
+    including itself, so the n-th is turn n."""
     _, _, edges, relations, doc = card
     shift_docs = {doc[t]: i for i, t in enumerate(SHIFT_TITLES)}
-    stops = [0, 10, 25, 33, 50, 90, 140]
-    commands: list[str] = []
-    expected: list[bool] = []
-    for stop in stops:
-        commands += ["look"] * (stop - len(commands))
-        for word, (_flat, people) in zip(DOORS, HOUSEHOLDS, strict=True):
-            commands.append(f"ask {word} about 600A")
-            who = doc[people[0][0]]
+    subject = {word: doc[people[0][0]]
+               for word, (_flat, people) in zip(DOORS, HOUSEHOLDS, strict=True)}
+    expected, hours = [], set()
+    for turn, command in enumerate(commands, start=1):
+        if command.startswith("ask "):
             expected.append(libpresence.household_out(
-                edges, relations, shift_docs, who, len(commands)))
+                edges, relations, shift_docs, subject[command.split()[1]], turn))
+            hours.add(libworld.hour_of(turn))
     out, _ = play(card, *commands)
-    said = [AWAY in reply for reply in replies(out)]
+    return [AWAY in reply for reply in replies(out)], expected, hours
+
+
+def test_the_device_agrees_with_the_reference_round_the_clock(card):
+    """Every door, every hour from 0600 round past midnight to 0500 the next
+    day - the changeovers, the errand hours, and the wrap at 2400."""
+    commands: list[str] = []
+    for hour in range(24):
+        commands += ["look"] * (hour * libworld.TURNS_PER_HOUR + 1 - len(commands))
+        commands += [f"ask {word} about 600A" for word in DOORS]
+    said, expected, hours = device_against_reference(card, commands)
+    assert hours == set(range(24))
     assert said == expected
     assert True in expected and False in expected
+
+
+def test_the_device_agrees_with_the_reference_over_a_random_500_turns(card):
+    rng = random.Random(101)
+    commands = [f"ask {rng.choice(DOORS)} about 600A" if rng.random() < 0.3
+                else "look" for _ in range(500)]
+    said, expected, hours = device_against_reference(card, commands)
+    assert len(said) > 100 and hours == set(range(24))
+    assert said == expected
 
 
 def test_a_knock_and_a_move_read_nothing_with_the_clock_running(card):

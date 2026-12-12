@@ -853,8 +853,11 @@ First Shift in IT (`tools/shiftcost.py`): the cycle as state refused past
 2,500,000 states at 116 seconds, on its way to about 96 times the 92,064 it
 has without; a horizon of 8 turns was 11,066 states in 0.3 seconds, 24 was
 1,018,960 in 70. So `explore` bounds a shift-reading world at a horizon -
-one shift unless told otherwise - and says so: `None` from that `solve`
-means "not in time", nothing stronger. `reach` was already the ceiling,
+one shift unless told otherwise - and says so. The `Search` records where
+it was cut, `None` from its `solve` means "not reached within 32 turns"
+and nothing stronger, and `buildif` reports a rule on a shift that has not
+come round as exactly that rather than as unreachable, and does not refuse
+the build over a goal it could not prove unwinnable. `reach` was already the ceiling,
 since every shift comes round, and `libplan` steps a cycle for free.
 `explore(cycle=True)` is the exact model, for a world small enough to pay.
 
@@ -939,8 +942,8 @@ the whole-silo world as things with rules that mark them found; proves
 the clues leave one suspect standing and refuses the case otherwise; and
 has `libplan` find the walkthrough that ends in `ACCUSE` at the killer's
 door. Over a hundred seeds none was refused and the spouse did it 5% of
-the time. `buildcard.py --case 7` puts it on the shipped card — 412 KB, the
-walkthrough won in 401,577 instructions and 1,982 card bytes, which is the
+the time. `buildcard.py --case 7` puts it on the shipped card — 413 KB, the
+walkthrough won in 414,538 instructions and 1,949 card bytes, which is the
 start-up reads and nothing else — and `tests/transcripts/case7.txt` pins
 every word of it. [`data/silo/README.md`](data/silo/README.md#a-murder-nobody-wrote)
 has the case sheet and the limits of version one. What is left of Case

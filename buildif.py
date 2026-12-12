@@ -2795,18 +2795,35 @@ def main() -> None:
     print(f"  image ends at {top:06X}h, "
           f"{AGON_SRAM_TOP - STACK_MARGIN - top:,} bytes of SRAM unused")
 
-    # The check nobody runs by hand, and the one that makes "fair play" a
-    # property of the build rather than a promise in the prose.
+    for line in fair_play(world):
+        print(line)
+
+
+def fair_play(world: World) -> list[str]:
+    """The check nobody runs by hand, and the one that makes "fair play" a
+    property of the build rather than a promise in the prose.
+
+    Raises `SystemExit` when the search was exact and the goal is not in
+    it. A world that reads `C_SHIFT` is searched to a horizon, and what that
+    search did not reach is reported as not reached within it - a rule on a
+    shift that has not come round is late, not dead, and the build goes on.
+    """
     search = world.explore()
     walkthrough = search.solve()
-    print(f"  {len(search.states):,} reachable states")
+    lines = [f"  {len(search.states):,} reachable states"
+             + ("" if search.cut_at is None
+                else f" within {search.cut_at} turns")]
     if walkthrough is None:
-        raise SystemExit("  the goal is not reachable, so this cannot be won")
-    if world.goal:
-        print(f"  solved in {len(walkthrough)}: {', '.join(walkthrough)}")
+        if search.cut_at is None:
+            raise SystemExit("  the goal is not reachable, so this cannot be won")
+        lines.append(f"  the goal: {search.unreached}, which is not proof "
+                     f"that it cannot be won - libplan steps past the horizon")
+    elif world.goal:
+        lines.append(f"  solved in {len(walkthrough)}: {', '.join(walkthrough)}")
     for kind, missing in search.unseen().items():
         if missing:
-            print(f"  unreachable {kind}: {', '.join(missing)}")
+            lines.append(f"  {search.unreached} {kind}: {', '.join(missing)}")
+    return lines
 
 
 if __name__ == "__main__":
