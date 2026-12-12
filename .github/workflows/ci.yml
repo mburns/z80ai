@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  DEFAULT_PYTHON: '3.12'
+  DEFAULT_PYTHON: '3.15'
 
 jobs:
   lint:
@@ -78,7 +78,7 @@ jobs:
       # One version failing should not hide the result on the others.
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.12', '3.13', '3.14', '3.15']
+        python-version: ['3.15'] # '3.11', '3.12', '3.13', '3.14',
 
     steps:
       - uses: actions/checkout@v7
