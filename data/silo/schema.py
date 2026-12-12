@@ -154,6 +154,55 @@ CREATE TABLE IF NOT EXISTS membership (
 
 CREATE INDEX IF NOT EXISTS membership_cohort
     ON membership (source, cohort, joined);
+
+-- Version 3 only, and empty under the others. New tables rather than a new
+-- shape for `residence`, so `SCHEMA_VERSION` stays where it is: `CREATE ...
+-- IF NOT EXISTS` adds them to an older file without a rebuild, and bumping
+-- the version would move `meta`, which version 1 is pinned on.
+--
+-- Every flat somebody lived in, half-open: a move in year y ends one tenancy
+-- at y and begins the next at y. `residence` keeps the last one per person,
+-- which is the one `lives_at` and every view above mean.
+CREATE TABLE IF NOT EXISTS tenancy (
+    source  TEXT NOT NULL,
+    person  TEXT NOT NULL,
+    floor   INTEGER NOT NULL,
+    bearing INTEGER NOT NULL,
+    ring    TEXT NOT NULL,
+    since   INTEGER NOT NULL,
+    until   INTEGER,
+    PRIMARY KEY (source, person, since),
+    CHECK (until IS NULL OR until > since),
+    FOREIGN KEY (source, floor, bearing, ring)
+        REFERENCES apartment (source, floor, bearing, ring)
+) STRICT, WITHOUT ROWID;
+
+-- Something that happened. `title` is its article, which is what the
+-- `took_part_in` edges point at, for the notable kinds that have one;
+-- `place` is an article too. No `fact` rows: the `person` view is every
+-- subject with facts, and an event there would be a person nobody bore.
+CREATE TABLE IF NOT EXISTS event (
+    source TEXT NOT NULL,
+    id     INTEGER NOT NULL,
+    title  TEXT NOT NULL,
+    year   INTEGER NOT NULL,
+    kind   TEXT NOT NULL,
+    place  TEXT NOT NULL,
+    cause  TEXT NOT NULL,
+    PRIMARY KEY (source, id),
+    UNIQUE (source, title)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS participant (
+    source TEXT NOT NULL,
+    event  INTEGER NOT NULL,
+    person TEXT NOT NULL,
+    role   TEXT NOT NULL,
+    PRIMARY KEY (source, event, person),
+    FOREIGN KEY (source, event) REFERENCES event (source, id)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS participant_person ON participant (source, person);
 """
 
 #: Full-text over the leads, for finding a person by name the way `oracle.py`
