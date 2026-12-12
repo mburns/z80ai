@@ -95,6 +95,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from random import Random
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
@@ -236,7 +237,9 @@ TERM = (5, 15)
 # what a careful reader of the records could catch. See README.md, "Lives
 # that add up".
 
-DEMOGRAPHIES: tuple[int, ...] = (1, 2)
+#: Version 3 lives in `history.py`: a silo founded in year 0 and run a year at
+#: a time, with a residence history and an event log.
+DEMOGRAPHIES: tuple[int, ...] = (1, 2, 3)
 
 #: Ages at which each parent may have a child, inclusive. Both have to hold.
 MOTHER_FERTILE = (18, 42)
@@ -333,6 +336,18 @@ class Person:
     #: the biography and the `died` fact say otherwise - a record that was
     #: right once and nobody updated, which is the commonest kind of wrong.
     stale: bool = False
+    #: Version 3 only, from here down; see `history.py`. A heritable trait
+    #: that scales the hazard of death by ``1.5 - longevity``.
+    longevity: float = 0.5
+    #: The year this person stopped work and kept the title.
+    retired: int | None = None
+    #: Every flat, as (dwelling, since, until): half-open, so a move in
+    #: year y ends one tenancy at y and starts the next at y. The last is
+    #: `home` and `moved`; `until` is None while it is still lived in.
+    tenancies: list[tuple[tuple[int, int, str], int, int | None]] = field(
+        default_factory=list)
+    #: (index into `World.events`, role) for every event that names them.
+    events: list[tuple[int, str]] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -359,6 +374,21 @@ class Cohort:
     floor: int | None
 
 
+@dataclass
+class Event:
+    """Something that happened, version 3 only: a year, a kind, a place and
+    the people named in the report. `place` is an article title - a
+    department, a level, a flat or a committee - so the walk can reach it."""
+
+    index: int
+    title: str
+    year: int
+    kind: str
+    place: str
+    cause: str
+    roles: list[tuple[int, str]] = field(default_factory=list)
+
+
 class World:
     """The pedigree, and the only thing that knows the truth about it.
 
@@ -373,6 +403,12 @@ class World:
         self.dwellings: list[tuple[int, int, str]] = []
         self.cohorts: dict[str, Cohort] = {}
         self.by_name: dict[str, Person] = {p.name: p for p in people}
+        #: Version 3: the event log, and (year, living, births, deaths) for
+        #: every simulated year.
+        self.events: list[Event] = []
+        self.census: list[tuple[int, int, int, int]] = []
+        #: Version 3: person index -> the year they joined their crew.
+        self.crew_joined: dict[int, int] = {}
 
     def __len__(self) -> int:
         return len(self.people)
@@ -1116,9 +1152,19 @@ def populate(rng: Random, seed: int, target: int, demography: int = 1) -> World:
     ``demography`` picks how the people are made: 1 is the original drawn
     cohorts every README number was measured on, 2 is `_lives_v2`. Both draw
     from ``rng`` alone, so a seed and a version fix the corpus.
+
+    3 is `history.simulate`, which houses, schools and crews people as it
+    goes and so does all of this itself. It draws from streams of its own
+    seeded from ``seed`` and leaves ``rng`` untouched, and ``target`` is the
+    living population it aims at rather than the archive's total.
     """
     if demography not in DEMOGRAPHIES:
         raise ValueError(f"no demography {demography}; there are {DEMOGRAPHIES}")
+    if demography == 3:
+        # Imported here: `history` imports this module.
+        import history
+
+        return history.simulate(seed, target)
     people = (_lives_v2(rng, seed, target) if demography == 2
               else _lives(rng, seed, target))
     world = World(people, demography)
@@ -1239,8 +1285,13 @@ def _lead(world: World, p: Person) -> str:
     if p.crew:
         out.append(f"{who} serves on {p.crew}.")
     if p.died is not None:
-        end = "was sent to clean" if p.fate == "Cleaning" else "died"
+        end = {"Cleaning": "was sent to clean",
+               "Killed at work": "was killed at work"}.get(p.fate or "", "died")
         out.append(f"{who} {end} in year {p.died}, aged {p.died - p.born}.")
+    if world.demography == 3:
+        import history
+
+        out += history.lead(world, p)
     return " ".join(s for s in out if s)
 
 
@@ -1276,6 +1327,8 @@ def _facts(world: World, p: Person) -> Iterator[tuple[str, int, str, str, float 
     if p.died is not None:
         yield "died", 0, str(p.died), "number", float(p.died)
         yield "fate", 0, p.fate or "", "text", None
+    if p.retired is not None:
+        yield "retired", 0, str(p.retired), "number", float(p.retired)
 
 
 def _person_edges(world: World, p: Person) -> Iterator[tuple[str, str]]:
@@ -1330,6 +1383,10 @@ def _person_edges(world: World, p: Person) -> Iterator[tuple[str, str]]:
         yield "died_in_year", year(p.died)
         if p.fate:
             yield "fate_is", p.fate
+    if world.demography == 3:
+        import history
+
+        yield from history.person_edges(world, p)
 
 
 def _categories(p: Person) -> Iterator[str]:
@@ -1351,7 +1408,7 @@ PROPERTY_RELATION: dict[str, str | None] = {
     "occupation": "job_is", "shift": "shift_is", "class": "class_is",
     "crew": "crew_is", "committee": "sits_on", "moved": "moved_in_year",
     "born": "born_in_year", "died": "died_in_year", "fate": "fate_is",
-    "generation": "generation_is",
+    "generation": "generation_is", "retired": "retired_in_year",
     #: `sex` stays `None` and stays a `fact`. It is on the card as an
     #: `entity_type` - `man` and `woman` - which is what `liboracle.pronoun`
     #: reads, and an edge as well would be the same value in three places.
@@ -1368,7 +1425,8 @@ def write(db: sqlite3.Connection, world: World, seed: int,
           planted: int = 0) -> dict[str, int]:
     """Everything, in one transaction."""
     cohorts = world.cohorts
-    for table in ("residence", "membership", "apartment", "cohort", "edge",
+    for table in ("participant", "event", "tenancy",
+                  "residence", "membership", "apartment", "cohort", "edge",
                   "entity_type", "property", "category", "fact", "article"):
         db.execute(f"DELETE FROM {table} WHERE source = ?", (SOURCE,))
 
@@ -1415,14 +1473,22 @@ def write(db: sqlite3.Connection, world: World, seed: int,
     # a title no article carries is not an error anywhere - `buildwikigraph`
     # drops it and the card answers with silence - so the set below is the one
     # place that has to be kept in step with `_person_edges`.
+    #
+    # Version 3 adds the years of its events and retirements, and two fates.
+    v3: ModuleType | None = None
+    if world.demography == 3:
+        import history as v3
     for n in sorted({p.born for p in world.people}
                     | {p.died for p in world.people if p.died is not None}
-                    | {p.moved for p in world.people if p.alive and p.home}):
+                    | {p.moved for p in world.people if p.alive and p.home}
+                    | (v3.years(world) if v3 else set())):
         articles.append((SOURCE, year(n), f"{year(n)} of {SILO}."))
         types.append((SOURCE, "year", year(n)))
-    for fate in FATES:
+    fates = v3.FATES if v3 else FATES
+    count = {2: "two", 4: "four"}[len(fates)]
+    for fate in fates:
         articles.append((SOURCE, fate,
-                         f"{fate} is one of the two ways {SILO} records a death."))
+                         f"{fate} is one of the {count} ways {SILO} records a death."))
         types.append((SOURCE, "fate", fate))
     # Version 1 writes all seven whether or not a tiny corpus reaches them,
     # and has to keep doing so: counting them would renumber every article
@@ -1453,6 +1519,11 @@ def write(db: sqlite3.Connection, world: World, seed: int,
         facts += [(SOURCE, p.name, *row) for row in _facts(world, p)]
         edges += [(SOURCE, p.name, *row) for row in _person_edges(world, p)]
         filings += [(SOURCE, p.name, name) for name in _categories(p)]
+    if v3:
+        more, links, kinds = v3.corpus(world)
+        articles += more
+        edges += links
+        types += kinds
 
     db.executemany("INSERT INTO article (source, title, lead) VALUES (?, ?, ?)",
                    articles)
@@ -1483,6 +1554,8 @@ def write(db: sqlite3.Connection, world: World, seed: int,
     db.executemany("INSERT INTO membership (source, person, cohort, "
                    "role, joined, until) VALUES (?, ?, ?, ?, ?, ?)",
                    list(_memberships(world, cohorts)))
+    if v3:
+        v3.store(db, world)
     _write_properties(db)
     db.execute("INSERT INTO article_fts(article_fts) VALUES('rebuild')")
     # Not housekeeping. Every kinship view is a three- or four-way self-join of
@@ -1522,7 +1595,9 @@ def _memberships(world: World, cohorts: dict[str, Cohort],
             yield (SOURCE, p.name, p.school, "pupil", p.born + SCHOOL[0],
                    min(leaves, p.died) if p.died is not None else leaves)
         if p.crew:
-            joined = max(p.born + WORKING_AGE, cohorts[p.crew].formed)
+            # Version 3 knows the year; the others take the earliest it could be.
+            joined = world.crew_joined.get(
+                p.index, max(p.born + WORKING_AGE, cohorts[p.crew].formed))
             yield SOURCE, p.name, p.crew, "crew", joined, None
         for seat, joined, until in p.seats:
             yield SOURCE, p.name, seat, "seat", joined, until
@@ -1626,7 +1701,9 @@ def main() -> None:
                     help="1, the drawn cohorts every README number was measured "
                          "on; or 2, births inside fertility windows, remarriage "
                          "after widowhood, no child with a job, department "
-                         "quotas, capped titles and an age hazard. See README.md")
+                         "quotas, capped titles and an age hazard; or 3, a "
+                         "history lived a year at a time, where --people is "
+                         "the living. See README.md")
     args = ap.parse_args()
 
     if args.stats:

@@ -15,9 +15,11 @@ bearings. Two implementations of one idea, written to disagree if either is
 wrong.
 
 The corpus is built once per session at 600 people rather than 10,000. Same
-seven generations, same shape, about a fifth of a second. It is built twice,
-once per `--demography`, and every invariant here holds for both; the checks
-only version 2 passes - the ones issue #125 is about - are at the end.
+seven generations, same shape, about a fifth of a second. It is built once
+per `--demography`, and every invariant here holds for all three; the checks
+only version 2 passes - the ones issue #125 is about - come next, and the
+ones version 3's history adds (issue #126) are at the end. Under version 3
+600 is the living, about 2,300 people in all, and it takes about a second.
 """
 
 from __future__ import annotations
@@ -55,7 +57,7 @@ def _corpus(tmp_path_factory, demography: int):
     return generate, schema, db
 
 
-@pytest.fixture(scope="session", params=[1, 2], ids=["v1", "v2"])
+@pytest.fixture(scope="session", params=[1, 2, 3], ids=["v1", "v2", "v3"])
 def silo(tmp_path_factory, request):
     """The corpus under each demography in turn."""
     return _corpus(tmp_path_factory, request.param)
@@ -64,6 +66,11 @@ def silo(tmp_path_factory, request):
 @pytest.fixture(scope="session")
 def silo_v2(tmp_path_factory):
     return _corpus(tmp_path_factory, 2)
+
+
+@pytest.fixture(scope="session")
+def silo_v3(tmp_path_factory):
+    return _corpus(tmp_path_factory, 3)
 
 
 @pytest.fixture(scope="session")
@@ -398,12 +405,17 @@ def test_every_generation_now_reaches_its_founder(silo):
     assert libgraph.CLIMB["founding_father"] == ("father_is", "founder")
     reached = founders_reached(libgraph, schema, db)
     assert reached, "no generations to check"
+    within = libgraph.CLIMB_LIMIT - 1
     for generation, complete in sorted(reached.items()):
-        assert complete == {True}, generation
-    # A limit of n examines n values and permits n - 1 hops, so this corpus no
-    # longer reaches it. That is worth asserting rather than assuming: if the
-    # generator ever grows an eighth cohort, this is what says so.
-    assert max(reached) <= libgraph.CLIMB_LIMIT - 1
+        assert complete == ({True} if generation <= within else {False}), generation
+    # A limit of n examines n values and permits n - 1 hops, so the drawn
+    # corpora no longer reach it. That is worth asserting rather than
+    # assuming: if versions 1 or 2 ever grow an eighth cohort, this says so.
+    # Version 3 is lived for 220 years and runs ten or eleven generations
+    # deep, and the limit is visible again there.
+    db_version = int(db.execute("SELECT value FROM meta WHERE key = 'silo.demography'"
+                                ).fetchone()[0])
+    assert (max(reached) > within) == (db_version == 3)
 
 
 def test_extra_wordings_train_without_moving_what_is_scored(silo):
@@ -936,3 +948,273 @@ def test_miners_die_younger(modules):
     loaded = [p for p in adults if p.department in ("Mining", "Mechanical")]
     others = [p for p in adults if p.department not in ("Mining", "Mechanical")]
     assert mean_age(loaded) < mean_age(others) - 2
+
+
+# --- version 3: years that happen (issue #126) --------------------------------
+#
+# Version 3 has to pass everything version 2 does, so the first group below
+# repeats those checks on a lived history. The rest are what a history adds:
+# the Lottery holding the population without tuning, a residence history, an
+# event log, and streams that do not disturb each other.
+
+
+@pytest.fixture(scope="session")
+def lived(modules):
+    """A version 3 world at the fixture size: 600 living, about 2,300 people."""
+    generate, _ = modules
+    return generate.populate(Random(SEED), SEED, PEOPLE, demography=3)
+
+
+@pytest.fixture(scope="session")
+def history(modules):
+    import history
+
+    return history
+
+
+def test_v3_every_birth_is_inside_both_parents_fertile_years(lived):
+    people = lived.people
+    mothers = [c.born - people[c.mother].born for c in people if c.mother is not None]
+    fathers = [c.born - people[c.father].born for c in people if c.father is not None]
+    assert (min(mothers), max(mothers)) >= (20, 0)
+    assert max(mothers) <= 40
+    assert (min(fathers), max(fathers)) >= (18, 0)
+    assert max(fathers) <= 55
+
+
+def test_v3_nobody_ever_has_two_living_spouses(lived):
+    """Remarriage only after widowhood, read from the year each marriage began."""
+    people = lived.people
+    assert [p for p in people if len(p.spouses) > 1], "nobody was widowed and remarried"
+    overlapping = [(p.name, people[earlier].name)
+                   for p in people
+                   for i, start in enumerate(p.wed) if i > 0
+                   for earlier in p.spouses[:i]
+                   if people[earlier].died is None or people[earlier].died > start]
+    assert overlapping == []
+
+
+def test_v3_spouses_are_within_ten_years_of_each_other(lived):
+    people = lived.people
+    assert max(abs(p.born - people[s].born) for p in people for s in p.spouses) <= 10
+
+
+def test_v3_no_couple_is_kin(modules, history):
+    """First cousins and closer are refused: a coefficient of 1/16 or more."""
+    run = history.History(SEED, PEOPLE)
+    world = run.run()
+    couples = [(p, world.people[s]) for p in world.people if p.male for s in p.spouses]
+    assert couples
+    assert max(run.kinship(a, b) for a, b in couples) < history.KINSHIP_LIMIT
+
+
+def test_v3_kinship_counts_paths_through_common_ancestors(modules, history):
+    """Siblings 1/4, first cousins 1/16 (refused), half first cousins 1/32 (not)."""
+    generate, _ = modules
+    run = history.History(SEED, 10)
+
+    def person(father=None, mother=None):
+        p = generate.Person(len(run.people), "A", "B", "C", True, 0, 0,
+                            father=father, mother=mother)
+        run.people.append(p)
+        return p.index
+
+    grandpa, grandma, other = person(), person(), person()
+    aunt, uncle = person(grandpa, grandma), person(grandpa, grandma)
+    half = person(grandpa, other)
+    me, cousin = person(aunt), person(uncle)
+    half_cousin = person(half)
+    people = run.people
+    assert run.kinship(people[aunt], people[uncle]) == 0.25
+    assert run.kinship(people[me], people[cousin]) == 1 / 16
+    assert run.kinship(people[me], people[half_cousin]) == 1 / 32
+
+
+def test_v3_no_child_has_a_job(modules, lived):
+    generate, _ = modules
+    children = [p for p in lived.people
+                if (p.died if p.died is not None else generate.NOW) - p.born < 16]
+    assert children
+    assert [p.name for p in children if p.job or p.department or p.shift] == []
+
+
+def test_v3_no_child_has_a_job_in_the_database_either(silo_v3):
+    generate, schema, db = silo_v3
+    assert db.execute(
+        "SELECT COUNT(*) FROM person WHERE source = ? AND occupation IS NOT NULL "
+        "AND coalesce(died, ?) - born < 16",
+        (schema.SOURCE, generate.NOW)).fetchone()[0] == 0
+
+
+def test_v3_a_capped_title_has_at_most_its_cap_at_work(modules, lived):
+    """A retired Sheriff keeps the title on the record and leaves the office."""
+    generate, _ = modules
+    working = [p.job for p in lived.people if p.alive and p.retired is None]
+    over = {t: working.count(t) for t, cap in generate.TITLE_CAPS.items()
+            if working.count(t) > cap}
+    assert over == {}
+    assert working.count("Sheriff") == 1
+    assert working.count("Judge") == 1
+
+
+def test_v3_the_workforce_follows_the_recalibrated_weights(history, lived):
+    """Farms the largest, the Sheriff's Office the smallest, Mining a few
+    percent; each department within two workers of its weighted share."""
+    from collections import Counter
+
+    staff = Counter(p.department for p in lived.people
+                    if p.alive and p.job and p.retired is None)
+    total = sum(staff.values())
+    weights = history.DEPARTMENT_WEIGHTS
+    share = {d: total * w / sum(weights.values()) for d, w in weights.items()}
+    assert max(staff, key=staff.__getitem__) == "Farms"
+    assert min(staff, key=staff.__getitem__) == "Sheriff's Office"
+    assert {d: n for d, n in staff.items() if abs(n - share[d]) > 2} == {}
+
+
+def test_v3_children_are_a_fifth_of_the_living(modules, lived):
+    generate, _ = modules
+    living = [p for p in lived.people if p.alive]
+    assert 0.15 < sum(generate.NOW - p.born < 16 for p in living) / len(living) < 0.25
+    assert [p for p in living if generate.NOW - p.born < 4]
+
+
+def test_v3_a_silo_too_small_for_its_lottery_is_refused(modules):
+    """At 100 the Lottery's cap is one ticket a year against 1.3 deaths."""
+    generate, _ = modules
+    with pytest.raises(SystemExit, match=r"has 33 living of the 100 asked for"):
+        generate.populate(Random(1), 1, 100, demography=3)
+
+
+def test_v3_work_kills_only_the_loaded_trades(history, lived):
+    """The fatal injuries are a loading on Mining and the three machinery
+    trades, so nobody else is killed at work."""
+    killed = {p.department for p in lived.people if p.fate == history.AT_WORK}
+    assert killed
+    assert killed <= set(history.FATAL_SHARE)
+
+
+def test_v3_the_lottery_holds_the_living_within_fifteen_percent(lived):
+    """No tuning: last year's deaths and a quarter of the gap, every year."""
+    settled = [living for year, living, _, _ in lived.census if year >= 60]
+    assert len(settled) == 160
+    assert min(settled) >= 0.85 * PEOPLE
+    assert max(settled) <= 1.15 * PEOPLE
+
+
+def test_v3_a_persons_tenancies_never_overlap(lived):
+    """Half-open, in order: each ends the year the next begins."""
+    broken = [p.name for p in lived.people
+              for (_, _, until), (_, since, _) in zip(p.tenancies, p.tenancies[1:],
+                                                      strict=False)
+              if until is None or until > since]
+    assert broken == []
+    assert sum(len(p.tenancies) > 1 for p in lived.people) > len(lived.people) / 2
+
+
+def test_v3_the_open_tenancy_is_the_flat_lives_at_names(silo_v3):
+    """`tenancy` has the history; `lives_at` and `residence` still mean now."""
+    _, schema, db = silo_v3
+    rows = db.execute(
+        "SELECT e.subject, e.object, a.address FROM edge e "
+        "JOIN tenancy t ON t.source = e.source AND t.person = e.subject "
+        "AND t.until IS NULL "
+        "JOIN apartment a ON a.source = t.source AND a.floor = t.floor "
+        "AND a.bearing = t.bearing AND a.ring = t.ring "
+        "WHERE e.source = ? AND e.relation = 'lives_at'", (schema.SOURCE,)).fetchall()
+    living = db.execute("SELECT COUNT(*) FROM living WHERE source = ?",
+                        (schema.SOURCE,)).fetchone()[0]
+    assert len(rows) == living
+    assert [r["subject"] for r in rows if r["object"] != r["address"]] == []
+    assert db.execute(
+        "SELECT COUNT(*) FROM residence r JOIN tenancy t ON t.source = r.source "
+        "AND t.person = r.person AND t.since = r.since "
+        "AND t.floor = r.floor AND t.bearing = r.bearing AND t.ring = r.ring "
+        "WHERE r.source = ?", (schema.SOURCE,)).fetchone()[0] == db.execute(
+        "SELECT COUNT(*) FROM residence WHERE source = ?",
+        (schema.SOURCE,)).fetchone()[0]
+
+
+def test_v3_everyone_named_in_a_report_was_alive_that_year(silo_v3):
+    _, schema, db = silo_v3
+    assert db.execute("SELECT COUNT(*) FROM event WHERE source = ?",
+                      (schema.SOURCE,)).fetchone()[0] > 100
+    assert db.execute(
+        "SELECT COUNT(*) FROM participant x "
+        "JOIN event e ON e.source = x.source AND e.id = x.event "
+        "JOIN person p ON p.source = x.source AND p.name = x.person "
+        "WHERE x.source = ? AND (p.born > e.year OR p.died < e.year)",
+        (schema.SOURCE,)).fetchone()[0] == 0
+
+
+def test_v3_every_event_is_reachable_by_the_walk(silo_v3):
+    """Each participant row is a `took_part_in` edge, and each event has a
+    year, a kind and a place, all of them articles the card can land on."""
+    _, schema, db = silo_v3
+    source = (schema.SOURCE,)
+    participants = db.execute("SELECT COUNT(*) FROM participant WHERE source = ?",
+                              source).fetchone()[0]
+    walked = db.execute(
+        "SELECT COUNT(*) FROM edge e JOIN event v ON v.source = e.source "
+        "AND v.title = e.object JOIN participant x ON x.source = v.source "
+        "AND x.event = v.id AND x.person = e.subject "
+        "WHERE e.source = ? AND e.relation = 'took_part_in'", source).fetchone()[0]
+    assert walked == participants
+    assert db.execute(
+        "SELECT COUNT(*) FROM edge e WHERE e.source = ? AND e.relation IN "
+        "('took_part_in', 'event_year', 'event_kind', 'event_at', 'retired_in_year') "
+        "AND NOT EXISTS (SELECT 1 FROM article a WHERE a.title = e.object)",
+        source).fetchone()[0] == 0
+
+
+def test_v3_events_are_not_people(silo_v3):
+    """The `person` view is every subject with a fact, so an event with one
+    would be a person nobody bore."""
+    _, schema, db = silo_v3
+    assert db.execute(
+        "SELECT COUNT(*) FROM person p JOIN entity_type t ON t.source = p.source "
+        "AND t.entity = p.name WHERE p.source = ? AND t.kind = 'event'",
+        (schema.SOURCE,)).fetchone()[0] == 0
+
+
+def test_v3_every_death_has_a_cause(history, lived):
+    dead = [p for p in lived.people if p.died is not None]
+    assert dead
+    assert [p.name for p in dead if p.fate not in history.FATES] == []
+
+
+def test_versions_one_and_two_carry_no_history(silo):
+    """No event, tenancy or retirement under the drawn versions, so nothing
+    the classifier or the card is built from changes for them."""
+    _, _, db = silo
+    version = db.execute("SELECT value FROM meta WHERE key = 'silo.demography'"
+                         ).fetchone()[0]
+    found = db.execute(
+        "SELECT (SELECT COUNT(*) FROM event) + (SELECT COUNT(*) FROM tenancy) + "
+        "(SELECT COUNT(*) FROM edge WHERE relation IN ('took_part_in', "
+        "'event_year', 'event_kind', 'event_at', 'retired_in_year'))").fetchone()[0]
+    assert (found > 0) == (version == "3")
+
+
+def _history_print(world) -> str:
+    """`_fingerprint`, plus the tenancies, retirements and event log."""
+    rows = [(p.tenancies, p.retired, p.events, p.longevity) for p in world.people]
+    events = [(e.title, e.place, e.cause, e.roles) for e in world.events]
+    return _fingerprint(world) + hashlib.sha256(repr((rows, events)).encode()).hexdigest()
+
+
+def test_v3_the_same_seed_lives_the_same_history(modules):
+    generate, _ = modules
+    once = generate.populate(Random(SEED), SEED, PEOPLE, 3)
+    again = generate.populate(Random(SEED + 1), SEED, PEOPLE, 3)
+    assert _history_print(once) == _history_print(again)
+
+
+def test_v3_switching_incidents_off_changes_no_birth(history):
+    """Each subsystem has its own stream, and incidents only write reports,
+    so a silo with no incidents has exactly the same people."""
+    with_incidents = history.simulate(SEED, PEOPLE)
+    without = history.simulate(SEED, PEOPLE, incidents=False)
+    assert _fingerprint(with_incidents) == _fingerprint(without)
+    assert {e.kind for e in without.events} == {history.TRANSFERRED}
+    assert len(with_incidents.events) > len(without.events)
