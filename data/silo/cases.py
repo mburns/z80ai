@@ -1054,16 +1054,16 @@ def _check_interview(case: Case, world: World) -> None:
     documents' quotes masked is the answer an innocent gives to the same
     question about a document of the same kind - so a reply is fixed by
     the documents the player holds and whether they name the person asked,
-    never by guilt - and every claim is said only behind the flag of the
-    document it quotes."""
+    never by guilt - and every claim is said only once the document
+    it quotes has been held, and by no other's flag."""
     titles = [n.title for n in world.names]
     quotes = sorted({c.quote for c in case.clues if c.quote}, key=len, reverse=True)
     kind_of = {thing.name: c.kind for thing in world.things
                for c in case.clues if c.word == thing.name}
     # The document whose flag gates an answer: picking it up sets it.
-    held_by = {rule.then[0][1]: kind_of.get(world.things[rule.when[0][1]].name, "")
-               for rule in world.rules
+    word_of = {rule.then[0][1]: world.things[rule.when[0][1]].name for rule in world.rules
                if rule.when[0][0] == libworld.C_HAVE and rule.then[0][0] == libworld.A_SET}
+    held_by = {flag: kind_of.get(word, "") for flag, word in word_of.items()}
 
     def mask(text: str) -> str:
         for title in titles:
@@ -1087,6 +1087,11 @@ def _check_interview(case: Case, world: World) -> None:
             raise Unfair(f"{titles[a.who]} says their claim "
                          + ("before its document is held" if claims
                             else "in words no document has"))
+        if claims and a.ask == libworld.NIGHT:
+            quoted = {c.word for c in case.clues if c.quote and c.quote in a.text}
+            if word_of.get(a.gate) not in quoted:
+                raise Unfair(f"{titles[a.who]} says their claim once a document "
+                             f"is held that does not hold it: {sorted(quoted)}")
     for key, said in shapes.items():
         if len(said) > 1:
             raise Unfair(f"the answers to {key} are not one form of words, so "

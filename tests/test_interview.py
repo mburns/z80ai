@@ -6,7 +6,7 @@ TO <person>` holds a document up at their door. A question asked twice is
 remembered. Issue #145.
 
 What matters most is what none of it may do: tell the player anything
-the documents they hold do not. So the tests here are mostly about shape:
+the documents they have held do not. So the tests here are mostly about shape:
 every reply, with names and quotes masked, is the same for the killer as
 for an innocent asked the same question about the same kind of document -
 and a claim is said only once its document is held.
@@ -171,21 +171,33 @@ def test_every_document_shown_is_answered_in_its_kinds_words_whoever_is_asked(sh
 
 @pytest.mark.parametrize("shape", SHAPES)
 def test_no_answer_says_more_than_the_documents_held_for_any_set_of_them(shapes, shape):
-    """For every set of documents a player could hold, every suspect's
-    answer to the night and to every document is the same whoever the
-    killer is: masked, it is one of the kind's few forms, and a claim
-    appears only with its document in hand."""
+    """For every set of documents a player could hold, every suspect says
+    the night's claim once their own document is held and not before, and
+    every document shown is refused if it is not carried and answered in
+    the kind's one form of words if it is."""
     case, world = shapes[shape]
     papers = sorted(held_flags(world))
-    quotes = {c.quote for c in case.clues if c.quote}
+    alibi = {c.alibis: c for c in case.clues if c.alibis is not None}
+    roster = next((c for c in case.clues if c.kind == cases.ROSTER and c.text), None)
     for count in range(len(papers) + 1):
         for held in map(set, itertools.combinations(papers, count)):
             for who in suspects(world):
+                title = world.names[who].title
+                own = alibi[title] if alibi[title].text else roster
+                assert own is not None
                 night = said(world, who, held, f"ask {door_of(world, who)} about the night")
-                claimed = [q for q in quotes if q in night]
-                holding = [c.quote for c in case.clues
-                           if c.word in held and c.quote in claimed]
-                assert sorted(claimed) == sorted(set(holding)), (held, night)
+                assert (own.quote in night) == (own.word in held), (held, night)
+                said_now = {c.quote for c in case.clues if c.quote and c.quote in night}
+                assert said_now <= {c.quote for c in case.clues if c.word in held}, (held, night)
+                for clue in (c for c in case.clues if c.word in papers):
+                    shown = said(world, who, held, f"show {clue.word} to {door_of(world, who)}")
+                    if clue.word not in held:
+                        assert shown == "You are not carrying it.", (held, clue.word)
+                    elif title in clue.text and clue.kind in cases.SHOWN_LINES:
+                        assert mask(shown, world, case) == cases.SHOWN_LINES[clue.kind].format(
+                            name="NAME", Quote="QUOTE")
+                    else:
+                        assert shown == libworld.NOT_MINE, (held, clue.word, title)
 
 
 def test_a_document_not_carried_cannot_be_shown(shapes):
@@ -223,6 +235,21 @@ def test_the_proof_refuses_a_claim_said_before_its_document(shapes):
                        else libworld.Answer(a.who, a.ask, a.text) for a in kept]
     try:
         with pytest.raises(cases.Unfair, match="before its document"):
+            cases._check_interview(case, world)
+    finally:
+        world.interview = kept
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_the_proof_refuses_a_claim_gated_on_another_documents_flag(shapes, shape):
+    case, world = shapes[shape]
+    killer = world.names.index(next(n for n in world.names if n.title == case.killer))
+    row = next(a for a in world.interview if a.who == killer and a.ask == libworld.NIGHT)
+    other = next(r.then[0][1] for r in world.rules if r.then[0][1] != row.gate)
+    kept = world.interview
+    world.interview = [dataclasses.replace(a, gate=other) if a is row else a for a in kept]
+    try:
+        with pytest.raises(cases.Unfair, match="does not hold it"):
             cases._check_interview(case, world)
     finally:
         world.interview = kept
@@ -387,7 +414,7 @@ def test_a_manner_frames_what_is_said_and_never_changes_it(mannered):
             assert said_now.text == f"{said_plain.text} {cases.MANNER_LINES[manner[who]]}"
 
 
-def test_the_manners_pass_the_proof_whoever_has_which(mannered):
+def test_the_proof_runs_on_a_mannered_case_and_its_killer_has_a_manner(mannered):
     case, world, _ = mannered
 
     cases._check_interview(case, world)

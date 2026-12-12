@@ -1632,8 +1632,10 @@ hands.** That is the whole design, and it is checked rather than hoped:
 `cases._check_interview` is the proof's half for this, run on every case
 built: every answer with names, quotes and relations masked is one form of
 words for its question and document kind, killer and innocent alike, and
-a claim appears only behind the flag of the document it quotes. A
-confession written for the killer alone, or a claim ungated, is refused.
+a claim is said only once the document it quotes has been held - the
+gate is a flag the pickup sets and nothing clears - and never behind
+another document's flag. A confession written for the killer alone, a
+claim ungated, or a claim gated on the wrong document is refused.
 `tests/test_interview.py` holds the replies to the same rule from the
 outside, for every set of documents a player could hold in all three lie
 shapes.

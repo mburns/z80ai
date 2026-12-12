@@ -144,13 +144,22 @@ def mismatches(seed: int, per_room: int) -> list[tuple[str, str, str]]:
         for _ in range(per_room):
             play(command(r, w, state.here), True)
     host = AgonHost(stdin=[*commands, "quit"], files={})
-    out = host.run(buildif.build(w).build(), max_cycles=600_000_000)
+    built = buildif.build(w)
+    out = host.run(built.build(), max_cycles=600_000_000)
     screens = out.split("\r\n> ")[1:]
+    assert len(screens) == len(commands) + 1  # the last prompt is `quit`
     bad = []
-    for c, want, screen in zip(commands, predicted, screens, strict=False):
+    for c, want, screen in zip(commands, predicted, screens[:-1], strict=True):
         got = " ".join(screen.split("\r\n", 1)[1].split())
         if want is not None and got != " ".join(want.split()):
             bad.append((c, want, got))
+    peek = host.cpu.peek
+    heard = tuple(peek(built.labels["HEARD"] + i) for i in range(w.heard_bytes))
+    flags = tuple(peek(built.labels["FLAGS"] + i) for i in range(w.flags))
+    if heard != state.heard:
+        bad.append(("HEARD", str(state.heard), str(heard)))
+    if flags != state.flags:
+        bad.append(("FLAGS", str(state.flags), str(flags)))
     return bad
 
 
