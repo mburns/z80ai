@@ -23,6 +23,7 @@ import cases
 import schema
 
 import buildif
+import libpresence
 from libhost import AgonHost
 
 SOURCE = schema.SOURCE
@@ -391,10 +392,10 @@ def test_every_innocent_alibi_is_where_their_shift_put_them(db):
                   if c.alibis and c.alibis != case.killer}
         for name in COLLEAGUES:
             if name != case.killer:
-                assert claims[name] == cases.POST, case.seed
+                assert claims[name] == cases.Claim(cases.POST, cases.NIGHT_HOURS)
         for name in (SPOUSE, *NEIGHBOURS, COMMITTEE):
             if name != case.killer:
-                assert claims[name] == cases.HOME, case.seed
+                assert claims[name] == cases.Claim(cases.HOME, (3,)), case.seed
 
 
 def test_the_lie_is_broken_by_the_rota_on_shift_and_the_gate_log_off_it(db):
@@ -425,11 +426,48 @@ def test_an_alibi_the_shift_contradicts_is_refused(db):
     """The schedule half of the proof: a note putting a Third Shift
     colleague at home at 0310 is a second lie, and the case is not fair."""
     case = next(c for c in presence_cases(db) if c.killer not in COLLEAGUES)
-    note = next(c for c in case.clues if c.claim == cases.HOME
-                and c.alibis != case.killer)
+    note = next(c for c in case.clues if c.kind == cases.NOTE)
     note.alibis = COLLEAGUES[0]
     with pytest.raises(cases.Unfair, match="not where their shift"):
         cases._check_schedule(case)
+
+
+def test_a_claim_is_held_to_every_hour_it_covers_not_just_the_hour_of_death(db):
+    """'Home all night' for somebody on Second Shift is true at 0300 and a
+    lie at 2200, when they are eating at the changeover. A claim says which
+    hours it covers, and the check reads every one."""
+    case = next(c for c in presence_cases(db) if c.killer != NEIGHBOURS[0])
+    note = next(c for c in case.clues if c.alibis == NEIGHBOURS[0])
+    assert not cases.contradicted(case, note)
+    note.claim = cases.Claim(cases.HOME, cases.NIGHT_HOURS)
+    assert cases.contradicted(case, note) == [22]
+    with pytest.raises(cases.Unfair, match="at 2200"):
+        cases._check_schedule(case)
+
+
+def test_an_alibi_with_no_claim_is_not_read_as_home(db):
+    case = presence_cases(db, [0])[0]
+    note = next(c for c in case.clues if c.kind == cases.NOTE)
+    note.claim = None
+    with pytest.raises(cases.Unfair, match="claims nothing"):
+        cases._check_schedule(case)
+
+
+def test_a_circle_the_presence_shape_cannot_alibi_falls_back_to_the_duty_list(
+        tmp_path):
+    """An innocent off shift at 0310 with no home to have been in has no
+    alibi the schedule allows, so an even seed takes the duty list."""
+    conn = _database(tmp_path)
+    conn.execute("DELETE FROM residence WHERE person = ?", (COMMITTEE,))
+    conn.execute("DELETE FROM fact WHERE subject = ? AND property = 'address'",
+                 (COMMITTEE,))
+    conn.commit()
+    fell_back = presence_cases(conn)
+    conn.close()
+    for case in fell_back:
+        assert COMMITTEE in {s.name for s in case.circle}
+        assert case.shape == cases.ON_DUTY and case.breaker == cases.LOG
+        assert case.survivors() == {case.killer}
 
 
 @pytest.mark.slow
@@ -447,6 +485,19 @@ def test_on_the_shipped_corpus_the_presence_lie_leaves_one_suspect_every_time():
     assert all(c.shape == cases.AT_HOME for c in made)
     assert all(c.survivors() == {c.killer} for c in made)
     assert {c.breaker for c in made} == {cases.ROTA, cases.LOG}
+    for case in made:
+        who = {s.name: s for s in case.circle}
+        for clue in case.clues:
+            if clue.alibis is None or clue.alibis == case.killer:
+                continue
+            assert clue.claim is not None, (case.seed, clue.alibis)
+            for hour in clue.claim.hours:
+                found = libpresence.scheduled(who[clue.alibis].shift_number, hour)
+                if clue.claim.where == cases.POST:
+                    assert found == libpresence.WORK, (case.seed, clue.alibis, hour)
+                else:
+                    assert found is None, (case.seed, clue.alibis, hour)
+                    assert not libpresence.away_mask(hour) & libpresence.ERRANDS
 
 
 def test_the_case_sheet_reads(case):

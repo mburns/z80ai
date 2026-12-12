@@ -134,8 +134,25 @@ HOUR_OF_DEATH = 3
 GIVEAWAY = {LOG: "The gate log. I thought nobody read the gate log.",
             ROTA: "The rota. I said I was home, and the rota had me on shift."}
 
-#: What an alibi claims, as `libpresence.scheduled` would put it.
-POST, HOME = libpresence.WORK, None
+#: Where an alibi can put somebody. Strings, never None, so that "no claim"
+#: and "home" cannot be mistaken for each other.
+POST, HOME = "post", "home"
+
+#: The night shift, which the duty list covers hour by hour.
+NIGHT = libworld.on_duty(HOUR_OF_DEATH)
+NIGHT_HOURS: tuple[int, ...] = tuple(
+    (libworld.SHIFT_STARTS[NIGHT] + i) % 24 for i in range(libworld.SHIFT_HOURS))
+
+
+@dataclass(frozen=True)
+class Claim:
+    """What an alibi says: somebody was `where` for every one of `hours`.
+    The hours are the document's own - the duty list covers the night
+    shift, a note and a statement only the hour of death - and
+    `_check_schedule` holds each of them against `libpresence`."""
+
+    where: str
+    hours: tuple[int, ...]
 
 #: The deadline, in turns, as a multiple of the walkthrough the planner
 #: found. Three is generous; one would be a speedrun.
@@ -180,8 +197,10 @@ class Clue:
     #: Who this clue alibis, if anyone, and who it accuses.
     alibis: str | None = None
     accuses: str | None = None
-    #: Where an alibi says its person was at the hour: `POST` or `HOME`.
-    claim: str | None = None
+    #: What an alibi of the presence shape claims, hour by hour. None is
+    #: no claim held to the schedule - the duty-list shape's, which puts a
+    #: name on the list whatever their shift.
+    claim: Claim | None = None
 
 
 @dataclass
@@ -391,8 +410,13 @@ def _write_premise(case: Case) -> None:
 
 
 def _at_the_hour(s: Suspect) -> str | None:
-    """Where the rota put `s` at the hour of death: `POST` or `HOME`."""
-    return libpresence.scheduled(s.shift_number, HOUR_OF_DEATH)
+    """Where the rota put `s` at the hour of death: `POST`, `HOME`, or
+    None for anywhere else. The writer's guide; `_check_schedule` does not
+    use it."""
+    found = libpresence.scheduled(s.shift_number, HOUR_OF_DEATH)
+    if found == libpresence.WORK:
+        return POST
+    return HOME if found is None else None
 
 
 def _alibied_by_shift(case: Case) -> bool:
@@ -421,9 +445,10 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
     case.clues.append(Clue(
         STATEMENT, "statement",
         f"Statement to the deputy, the {case.day + 1}th. {killer.name} of "
-        f"{killer.flat} says they were home asleep from 2200 to 0600 on the "
-        f"night of the {case.day}th and heard nothing.",
-        killer.name, PLACES[STATEMENT], alibis=killer.name, claim=HOME))
+        f"{killer.flat} says they were home asleep at 0300 on the night of "
+        f"the {case.day}th and heard nothing.",
+        killer.name, PLACES[STATEMENT], alibis=killer.name,
+        claim=Claim(HOME, (HOUR_OF_DEATH,))))
 
     innocents = [s for s in case.circle if s.name != killer.name]
     on_duty = [s.name for s in innocents if _at_the_hour(s) == POST]
@@ -435,7 +460,8 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
             f"on post from {hours}: {', '.join(on_duty)}. Signed by the "
             f"dispatcher.", None, PLACES[ROSTER]))
         case.clues.extend(Clue(ROSTER, "duty", "", None, PLACES[ROSTER],
-                               alibis=n, claim=POST) for n in on_duty)
+                               alibis=n, claim=Claim(POST, NIGHT_HOURS))
+                          for n in on_duty)
 
     if _at_the_hour(killer) == POST:
         assert killer.department is not None
@@ -444,7 +470,8 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
                           and _at_the_hour(s) == POST)
         # Who the rota contradicts is worked out, not written down: everyone
         # it puts on shift who claims to have been home.
-        home = {c.alibis for c in case.clues if c.claim == HOME}
+        home = {c.alibis for c in case.clues
+                if c.claim is not None and c.claim.where == HOME}
         caught = [n for n in rostered if n in home]
         if caught != [killer.name]:
             raise Unfair(f"the rota contradicts {caught}, not the killer alone")
@@ -467,30 +494,55 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
         assert s.flat is not None and s.floor is not None
         case.clues.append(Clue(
             NOTE, f"note{index + 1}",
-            f"A note in a neighbour's hand: {s.name} of {s.flat} was home all "
-            f"night on the {case.day}th. The light was on and the door shut. "
-            f"Signed, the household next along.",
-            s.name, f"Ring {s.floor}", alibis=s.name, claim=HOME))
+            f"A note in a neighbour's hand: {s.name} of {s.flat} was home at "
+            f"three in the morning on the {case.day + 1}th - the light was on "
+            f"and the door shut. Signed, the household next along.",
+            s.name, f"Ring {s.floor}", alibis=s.name,
+            claim=Claim(HOME, (HOUR_OF_DEATH,))))
+
+
+def schedule_says(shift: int | None, hour: int) -> str | None:
+    """Where `libpresence` puts somebody on `shift` at `hour`, as a claim
+    would say it: `POST`, `HOME`, or None when it cannot say - the
+    Cafeteria, or an hour errands are run and a hash decides."""
+    found = libpresence.scheduled(shift, hour)
+    if found == libpresence.WORK:
+        return POST
+    if found is not None or libpresence.away_mask(hour) & libpresence.ERRANDS:
+        return None
+    return HOME
+
+
+def contradicted(case: Case, clue: Clue) -> list[int]:
+    """The hours of `clue`'s claim its person's shift does not bear out."""
+    assert clue.claim is not None and clue.alibis is not None
+    s = next(s for s in case.circle if s.name == clue.alibis)
+    return [h for h in clue.claim.hours
+            if schedule_says(s.shift_number, h) != clue.claim.where]
 
 
 def _check_schedule(case: Case) -> None:
     """The presence shape's half of the proof. Every innocent's alibi is
-    where their shift had them at the hour of death, and the killer's is
-    not - by their shift, or by the gate log. `survivors` then reads the
-    clues as before; this is what makes them true to the corpus."""
-    who = {s.name: s for s in case.circle}
+    where `libpresence` puts them for every hour it claims, and the
+    killer's is not - by their shift, or by the gate log. `survivors` then
+    reads the clues as before; this is what makes them true to the corpus.
+    Read off `libpresence` directly, not the writer's `_at_the_hour`, so
+    the writer cannot pass its own exam."""
     logged = {c.accuses for c in case.clues if c.kind == LOG}
     for clue in case.clues:
         if clue.alibis is None:
             continue
-        honest = _at_the_hour(who[clue.alibis]) == clue.claim
+        if clue.claim is None:
+            raise Unfair(f"{clue.alibis}'s alibi claims nothing the schedule "
+                         f"can be held to")
+        wrong = contradicted(case, clue)
         if clue.alibis == case.killer:
-            if honest and clue.alibis not in logged:
+            if not wrong and clue.alibis not in logged:
                 raise Unfair(f"{clue.alibis}'s lie is true to their shift "
                              f"and nothing else breaks it")
-        elif not honest:
+        elif wrong:
             raise Unfair(f"{clue.alibis}'s alibi is not where their shift "
-                         f"had them at {HOUR_OF_DEATH:02d}00")
+                         f"had them at {wrong[0]:02d}00")
 
 
 def _write_clues(rng: Random, case: Case) -> None:

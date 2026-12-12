@@ -22,11 +22,11 @@ generator is last because it is what the rest is for.
 **Case Zero is closed.** `data/silo/cases.py` draws a murder out of the
 corpus by seed, proves the clues leave one suspect standing, and refuses
 the case otherwise; `libplan` finds the walkthrough; `buildcard.py --case 7`
-puts the whole silo and the case on the shipped card as `CASE7.bin`, 412 KB,
+puts the whole silo and the case on the shipped card as `CASE7.bin`, 413 KB,
 and plays it. `tests/transcripts/case7.txt` pins every word of it.
 
-    100 seeds built, none refused, circle 4.9, the spouse guilty 3% of the time
-    132 commands, 401,577 instructions, 1,982 card bytes, won
+    200 seeds built, none refused, circle 4.8, the spouse guilty 5% of the time
+    132 commands, 414,538 instructions, 1,949 card bytes, won
     187 rooms, 2,088 doors, 99 bytes of overlay
 
 **Everything is emulator-verified and nothing has run on hardware.** The
@@ -97,8 +97,9 @@ measured against the same uniqueness proof.
       a death this year, the circle from the views, a motive a relation, a
       duty list with one lie and the gate log that breaks it, documents
       placed down the stair, and a proof - the clues leave one suspect
-      standing, and the planner reaches every clue and the accusation. A
-      hundred seeds, none refused, the spouse guilty 3% of the time.
+      standing, and the planner reaches every clue and the accusation. Two
+      hundred seeds, none refused, the spouse guilty 5% of the time; two
+      suspects sharing a flat are never the killer, which is a tell.
       [#112](../../issues/112)
 - [x] **The case on the card** - `buildcard.py --case 7` builds `CASE7.bin`
       over the shipped card and plays its own walkthrough; `tests/transcripts/
