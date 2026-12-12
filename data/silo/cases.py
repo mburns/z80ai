@@ -684,17 +684,25 @@ def _names(world: World, case: Case, emitted: list[Clue],
     and the found-flags of the documents that name them - so `knock morris`
     works once a document saying Morris has been picked up, and `accuse
     lisa morris` at her door is `accuse 1000a`. Nothing per person is
-    stored that the overlay did not already hold."""
+    stored that the overlay did not already hold.
+
+    The living carry their shift and workplace too, which is what
+    `libtravel` reads to say a suspect was passed on the stair - image,
+    from the corpus at build time, so a journey reads no card. The dead
+    are passed by nobody."""
     doors = {_door_flat(world, door): index
              for index, door in enumerate(world.doors)}
-    flats = {s.name: s.flat for s in case.circle}
-    flats[case.victim] = case.victim_flat
+    rooms = {room.name: index for index, room in enumerate(world.rooms)}
+    living = [(s.name, s.flat, s.shift_number,
+               rooms.get(s.department) if s.department else None)
+              for s in case.circle]
     return [libworld.Name(
         title, door=doors.get(flat) if flat is not None else None,
         flags=tuple(flag for clue, flag in zip(emitted, found, strict=True)
-                    if title in clue.text))
-        for title, flat in [(case.victim, case.victim_flat),
-                            *((s.name, s.flat) for s in case.circle)]]
+                    if title in clue.text),
+        shift=shift, work=work)
+        for title, flat, shift, work in [
+            (case.victim, case.victim_flat, None, None), *living]]
 
 
 def _room_for(rooms: dict[str, int], place: str) -> str:

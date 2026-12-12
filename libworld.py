@@ -35,9 +35,11 @@ measured that a card holds far more of it than anybody will write.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 import libnames
+
+_T = TypeVar("_T")
 
 #: The directions a room can lead in, in table order. Six is what a silo needs
 #: - four around, two along the stair - and each is one byte in a room's row,
@@ -258,6 +260,12 @@ class Name:
     #: `ASK` and `ACCUSE` reach them. None for somebody with no flat.
     door: int | None = None
     flags: tuple[int, ...] = ()
+    #: Their shift, as `C_SHIFT` numbers it, and the room they work in -
+    #: what `libtravel` reads to say whom the player passed on the stair.
+    #: Written at build time from the corpus, so the device reads no card
+    #: to know it. None for somebody with no shift or no workplace here.
+    shift: int | None = None
+    work: int | None = None
 
 
 class Who(NamedTuple):
@@ -313,13 +321,36 @@ def phrase_of(line: str, part: int) -> str:
     return libnames.normalize(" ".join(kept))
 
 
-def tie_question(typed: str, titles: list[str], count: int) -> str:
-    """What the device asks when a name fits more than one person: the
-    first `MAX_TIE` of them, and "or somebody else" past that."""
+def tie_question(typed: str, titles: list[str], count: int,
+                 place: bool = False) -> str:
+    """What the device asks when a name fits more than one person - or,
+    with `place`, more than one room: the first `MAX_TIE` of them, and "or
+    somebody else" (or "somewhere else") past that."""
     asked = " ".join(w.capitalize() for w in name_words(typed))
     if count > len(titles):
-        return f"Which {asked}: {', '.join(titles)} or somebody else?"
+        other = "somewhere" if place else "somebody"
+        return f"Which {asked}: {', '.join(titles)} or {other} else?"
     return f"Which {asked}: {', '.join(titles[:-1])} or {titles[-1]}?"
+
+
+def ranked(candidates: list[tuple[int, str, _T]]) -> tuple[int, list[_T]]:
+    """`(fit, title, what)` candidates in the order found -> how many fit
+    best, and the first `MAX_TIE` of them. A worse fit than the best is
+    dropped, and a title already listed is the same one found twice:
+    `WHO_ADD` on the device, which only remembers the ones it lists, for
+    people (`World.resolve`) and places (`libtravel`) alike."""
+    best = max((kind for kind, _, _ in candidates), default=0)
+    listed: list[str] = []
+    found: list[_T] = []
+    count = 0
+    for kind, title, what in candidates:
+        if kind != best or title.upper() in listed:
+            continue
+        if len(found) < MAX_TIE:
+            listed.append(title.upper())
+            found.append(what)
+        count = min(255, count + 1)
+    return count, found
 
 
 #: Condition opcodes. Every condition in a rule must hold, which is the point:
@@ -530,29 +561,20 @@ class World:
         door and in `names` - counts once. `WHO_FIND` on the device, and
         the order it lists a tie in.
         """
-        candidates: list[tuple[int, Who]] = []
+        candidates: list[tuple[int, str, Who]] = []
         for index, door in enumerate(self.doors):
             if door.room == here and door.subject is not None:
                 kind = match_name(door.subject, typed)
                 if kind:
-                    candidates.append((kind, Who(door.subject, index)))
+                    candidates.append((kind, door.subject,
+                                       Who(door.subject, index)))
         for name in self.names:
             kind = match_name(name.title, typed)
             if kind == PART and not self.knows(name, here, flags):
                 continue
             if kind:
-                candidates.append((kind, Who(name.title, name.door)))
-        best = max((kind for kind, _ in candidates), default=0)
-        found: list[Who] = []
-        count = 0
-        for kind, who in candidates:
-            if kind != best or any(f.title.upper() == who.title.upper()
-                                   for f in found):
-                continue
-            if len(found) < MAX_TIE:
-                found.append(who)
-            count = min(255, count + 1)
-        return count, found
+                candidates.append((kind, name.title, Who(name.title, name.door)))
+        return ranked(candidates)
 
     def where_said(self, who: Who) -> str:
         """What the device says of somebody whose door is not here."""
@@ -716,6 +738,12 @@ class World:
                 if not 0 <= flag < self.flags:
                     raise ValueError(f"{name.title!r} is known by flag {flag}, "
                                      f"and the world reserves {self.flags}")
+            if name.shift is not None and not 0 <= name.shift < len(SHIFT_STARTS):
+                raise ValueError(f"{name.title!r} works shift {name.shift}, and "
+                                 f"the silo works {len(SHIFT_STARTS)}")
+            if name.work is not None and not 0 <= name.work < len(self.rooms):
+                raise ValueError(f"{name.title!r} works in room {name.work}, "
+                                 f"which does not exist")
 
     def _check_people(self, thing_names: set[str]) -> None:
         """Rooms that exist, names that are one person's and nobody else's."""
@@ -1348,6 +1376,13 @@ class World:
                                  self._clock(), self._logged_cap()))
         if command in moves:
             return moves[command]
+        words = command.split(" ")
+        if words[0].upper() == "GO":
+            # Travel, which `explore` does not enumerate either: a journey
+            # is the step moves along a route, each its own turn, so every
+            # state it reaches is one `explore` reaches by walking.
+            import libtravel  # libtravel imports this module
+            return libtravel.go(self, state, command, moves)
         return self._accuse_by_name(state, command, moves)
 
     def _accuse_by_name(self, state: _State, command: str,
@@ -1545,7 +1580,8 @@ class World:
         return None
 
     def _settle(self, state: _State, cap: int,
-                printed: set[int], clock_cap: _Clock | None = None) -> _State:
+                printed: set[int], clock_cap: _Clock | None = None,
+                moved: list[int] | None = None) -> _State:
         """One pass of the rule table, which is what a turn actually costs.
 
         The clock reads as the number of commands already taken: the opening
@@ -1555,6 +1591,10 @@ class World:
         and it is the goal that decides it, because `solve` reads the state
         this returns, and a tick after the pass would have the goal seeing
         one turn more than the rules did. `test_clock.py` holds the two to it.
+
+        `moved` collects the room of every `A_GOTO` that fires, which a
+        journey stops on (`libtravel`): a rule that moves the player has
+        said something, even to the room they were already in.
         """
         clock = clock_cap or _Clock()
         state = state._replace(turn=clock.tick(state.turn))
@@ -1564,6 +1604,8 @@ class World:
             if not all(self._holds_in(state, op, arg) for op, arg in rule.when):
                 continue
             for op, arg, arg2 in rule.then:
+                if op == A_GOTO and moved is not None:
+                    moved.append(arg)
                 state = self._apply(state, op, arg, arg2, cap, printed)
             state = state._replace(fired=_set(state.fired, number, 1))
         return state

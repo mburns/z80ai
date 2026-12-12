@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import buildtravel
 import buildwho
 import libagonio
 import libworld
@@ -130,6 +131,9 @@ V_ACCUSE = V_KNOCK + 1
 #: The verbs and the forms they take. Not a turn, like `SAVE`: reading the
 #: manual is not something the world can notice.
 V_HELP = V_ACCUSE + 1
+#: `GO NORTH`, and `GO TO` a level, a department, a door or a name - one
+#: command for the walk there, charged the turns the walk takes.
+V_GO = V_HELP + 1
 
 #: Stack margin below the top of SRAM, matching every other Agon build here.
 STACK_MARGIN = 0x1000
@@ -157,7 +161,8 @@ def _words(world: World) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
               ("READ", V_EXAMINE),
               ("ASK", V_ASK), ("TALK", V_ASK),
               ("SAVE", V_SAVE), ("RESTORE", V_RESTORE), ("LOAD", V_RESTORE),
-              ("KNOCK", V_KNOCK), ("ACCUSE", V_ACCUSE), ("HELP", V_HELP)]
+              ("KNOCK", V_KNOCK), ("ACCUSE", V_ACCUSE), ("HELP", V_HELP),
+              ("GO", V_GO)]
 
     nouns = [(thing.name.upper(), index)
              for index, thing in enumerate(world.things)]
@@ -302,6 +307,8 @@ def emit_dispatch(b: EZ80Builder, quit_label: str) -> None:
     b.jp_z("DO_ACCUSE")
     b.cp_n(V_HELP)
     b.jp_z("DO_HELP")
+    b.cp_n(V_GO)
+    b.jp_z("DO_GOTO")
     b.jp("DO_GO")                    # below LOOK: the id is a direction
 
     b.label("DO_LOOK")
@@ -381,6 +388,7 @@ def emit_world_routines(b: EZ80Builder, world: World,
     _emit_doors(b, world)
     _emit_accuse(b, world)
     buildwho.emit_routines(b, world)
+    buildtravel.emit_routines(b, world)
 
     b.label("DO_HELP")
     b.ld_hl_label("MSGHELP")
@@ -394,6 +402,7 @@ def emit_world_tables(b: EZ80Builder, world: World) -> None:
     verbs, nouns = _words(world)
     _emit_tables(b, world, verbs, nouns)
     buildwho.emit_tables(b, world)
+    buildtravel.emit_tables(b, world)
 
 
 def emit_world_ram(b: EZ80Builder, world: World,
@@ -407,6 +416,7 @@ def emit_world_ram(b: EZ80Builder, world: World,
     """
     _emit_ram(b, world, shared_console)
     buildwho.emit_ram(b)
+    buildtravel.emit_ram(b, world)
 
 
 def _ldptr(b: EZ80Builder) -> None:
@@ -1795,6 +1805,7 @@ def _emit_time_of_day(b: EZ80Builder) -> None:
     b.label("TD_DONE")
     b.add_hl_de()                    # the turn within the day, below DAY
     b.ld_a_l()
+    b.ld_mem_label_a("TD_TOD")       # which a journey's encounters read
     for _ in range(tph.bit_length() - 1):
         b.rrca()
     b.and_n(0xFF >> (tph.bit_length() - 1))
@@ -1840,9 +1851,13 @@ def _emit_rule_do(b: EZ80Builder, world: World) -> None:
     b.ld_hl_a()
     b.ret()
 
+    # Both say something, and `TR_SAID` is how a journey (`buildtravel`)
+    # knows to stop: bit 0 a message, bit 1 a move, which has described.
     b.label("RD_PRINT")
     b.cp_n(libworld.A_PRINT)
     b.jr_nz("RD_GOTO")
+    b.ld_a_n(1)
+    b.call("RD_SAID")
     b.ld_a_mem_label("RU_ARG")
     b.call("MSGROW")
     b.call("PRWRAP")
@@ -1851,9 +1866,17 @@ def _emit_rule_do(b: EZ80Builder, world: World) -> None:
     b.label("RD_GOTO")
     b.cp_n(libworld.A_GOTO)
     b.jr_nz("RD_MOVE")
+    b.ld_a_n(2)
+    b.call("RD_SAID")
     b.ld_a_mem_label("RU_ARG")
     b.ld_mem_label_a("HERE")
     b.jp("DESCRIBE")
+
+    b.label("RD_SAID")
+    b.ld_hl_label("TR_SAID")
+    b.or_hl_ind()
+    b.ld_hl_a()
+    b.ret()
 
     b.label("RD_MOVE")
     b.cp_n(libworld.A_MOVE)
@@ -2051,6 +2074,9 @@ MESSAGES: dict[str, str] = {
         "wrong.\n"
         "The archive: USE a terminal, LEAVE to stand up; CONSULT a thing you "
         "carry to look up what it names.\n"
+        "Travel: GO TO a level, a department, a door or a name walks you "
+        "there in one command, at a turn a level as if walked; it stops if "
+        "something happens on the way.\n"
         "SAVE and RESTORE, with a slot 1 to 9. HELP, this. QUIT."),
 }
 
@@ -2838,6 +2864,8 @@ def _emit_ram(b: EZ80Builder, world: World, shared_console: bool = False) -> Non
     b.label("TD_DAY")
     b.db(0)
     b.label("TD_HOUR")
+    b.db(0)
+    b.label("TD_TOD")
     b.db(0)
 
     b.label("W1")

@@ -52,6 +52,9 @@ class Plan:
     #: Flags being sought right now, to stop a rule that needs the flag it
     #: sets from recursing forever.
     seeking: set[tuple[int, int]] = field(default_factory=set)
+    #: Whether a route is one `go to <room>` rather than a step a room.
+    #: The same turns either way (`libtravel`), and fewer commands.
+    travel: bool = False
 
     def do(self, command: str) -> None:
         after = self.world.step(self.state, command)
@@ -69,13 +72,15 @@ class Plan:
 MAX_COMMANDS = 2_000
 
 
-def plan(world: World) -> list[str] | None:
+def plan(world: World, travel: bool = False) -> list[str] | None:
     """A walkthrough that satisfies the goal, or None with nothing found.
 
-    `explain(world)` says what could not be met.
+    `explain(world)` says what could not be met. With `travel`, every route
+    is a `go to` where one resolves; the default steps, which is the
+    walkthrough `case7.txt` pins and every deadline is set from.
     """
     try:
-        return solve(world).commands
+        return solve(world, travel).commands
     except Unplannable:
         return None
 
@@ -89,9 +94,9 @@ def explain(world: World) -> str:
     return ""
 
 
-def solve(world: World) -> Plan:
+def solve(world: World, travel: bool = False) -> Plan:
     world.check()
-    p = Plan(world, world.start_state())
+    p = Plan(world, world.start_state(), travel=travel)
     for op, arg in world.goal:
         _achieve(p, op, arg)
     # A cascade of rules takes a turn each; let it finish before judging.
@@ -172,6 +177,14 @@ def _go(p: Plan, room: int) -> None:
         p.do("leave")
     if p.state.here == room:
         return
+    if p.travel:
+        # One command, where the room's own name takes the player there; a
+        # journey something stopped part way is finished on foot.
+        command = f"go to {p.world.rooms[room].name.lower()}"
+        if p.world.step(p.state, command) is not None:
+            p.do(command)
+            if p.state.here == room:
+                return
     parents: dict[int, tuple[int, str]] = {}
     seen = {p.state.here}
     queue = deque([p.state.here])
