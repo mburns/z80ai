@@ -779,8 +779,8 @@ sentence and is impossible because `where[k]` is `CARRIED` *or* a room.
 | | bytes | |
 |---|---:|---:|
 | the search program, no world | 4,842 | |
-| carrying `worlds.silo()` | 14,409 | +9,567 |
-| carrying `worlds_mystery.mystery()` | 18,517 | +13,675 |
+| carrying `worlds.silo()` | 15,818 | +10,976 |
+| carrying `worlds_mystery.mystery()` | 19,563 | +14,721 |
 
 The first delta was 4,434 for as long as this file claimed a world costs the
 oracle binary under 5 KB. Save, restore and the archive's log took it to
@@ -789,9 +789,11 @@ the buffer a save goes through — the Voice's four actions and two conditions
 another 134, and doors, testimony and the accusation the rest. Names as
 nouns and `HELP` ([below](#a-name-is-a-noun)) took it from about 6 KB to
 9,567: 1.7 KB of resolver, 0.7 KB of manual, half a kilobyte of buffers.
-That is still the small half, by a factor of four. The second is what people,
-topics, dialogue and the attention counter add on top, and most of it is
-prose rather than code.
+`GO TO` ([below](#the-stair-costs-time-not-keystrokes)) took it to 10,976:
+the route search, the walk, the stair's table and two bytes a room of
+scratch. That is still the small half, by a factor of three and a half.
+The second is what people, topics, dialogue and the attention counter add
+on top, and most of it is prose rather than code.
 
 ## A clock, and a deadline the solver can be held to
 
@@ -1323,14 +1325,137 @@ because the last word of every title has to be found before it can be
 ruled out. The fourteen bytes are the tie's line going to `SILO.ASK`. A
 plain move still reads and writes nothing.
 
+## The stair costs time, not keystrokes
+
+```
+> go to it
+On the stair you passed Lisa V. Morris, going up.
+IT
+IT is headquartered on Level 34 of Silo 18 and employs technician, server
+warden, cable runner, analyst, screen fitter.
+You can see log.
+```
+
+`case7.txt` wins in 132 commands and 106 of them are `down`. `GO TO` takes
+a level (`go to level 34`), a department (`go to judicial`), a ring (`go to
+level 107, the ring`), a door's mark (`go to 600a`) or a person (`go to lisa
+morris`, which is the ring their door is on), and one command walks there.
+`GO NORTH` is `NORTH`. `libtravel.py` is the reference and `buildtravel.py`
+the device.
+
+**A place is resolved the way a name is.** Every room's name goes through
+`WHO_NORM` and `WHO_MATCH` and onto `WHO_ADD`'s list exactly as a person's
+title does, so `go to judicial` is a room, `go to level` is a tie asked back
+(`Which Level: Level 1, Level 2, Level 3, Level 4 or somewhere else?`), and
+`WHO_PHRASE` was already dropping the `TO`. A door mark comes next - `1000A`
+is on several rings, and asks which - and then a person, through `WHO_SEEK`
+and the door they live behind. A route is a breadth-first search over the
+exit bytes, a byte a room for the parents and the queue, with the route
+written over the queue once it is found.
+
+### What a journey costs, which is what walking it costs
+
+SimSilo's stair (`data/silo.toml` `[layout]`) is 0.04 minutes a metre, a
+level is 12 m, and a climb of `d` metres takes `1 + d/480` times as long a
+metre as a short one: half a minute a level, and 314 minutes - 21 turns -
+for the whole stair. A step down has always cost a turn, which is SimSilo's
+half minute rounded up to the clock's quarter hour (`TURNS_PER_LEVEL`).
+
+So the two disagree by thirty times, and fair play picks the side. A journey
+must never be cheaper in game time than the walk, and the step cannot be
+made cheaper without moving every deadline and `case7.txt` with them. **A
+journey is the walk**: the same step moves along the route, each its own
+rule pass and tick, 141 turns from Level 1 to 142 and not 21. SimSilo's
+unrounded figure is below that for every climb under 1,210 levels, so on a
+silo of 144 it never binds, and `test_travel.py` holds it so that a cheaper
+step one day would find out. The deadline is the budget it always was: the
+case's file closes at three times the planner's walkthrough in turns, and
+travel spends turns exactly as fast as feet do.
+
+What that buys is that travel cannot do anything walking cannot. Every
+state a journey reaches is a state the step moves reach in the same turns -
+`test_every_journey_lands_in_a_state_explore_already_has` checks it from
+every state `explore` finds on a world with a deadline - so `explore` does
+not enumerate `GO TO`, for the reason it does not enumerate `accuse <name>`,
+and its counts do not move: 108 for `worlds.silo()`, 92,064 for the
+mystery. `libplan.plan(world, travel=True)` routes with `go to <room>`; the
+default steps, so the walkthrough the deadline is set from, and `case7.txt`,
+are what they were.
+
+**A journey stops when something happens.** A rule that prints or moves the
+player mid-way - `TR_SAID`, set by `A_PRINT` and `A_GOTO` - ends it on that
+landing: the message, then where they stopped, not a turn more. A deadline
+that falls mid-journey fires on the turn it would have on foot, and the
+player is standing where a walker would have been.
+
+| case 7 | commands | turns | instructions | card bytes |
+|---|---:|---:|---:|---:|
+| `case7.txt`, on foot | 132 | 132 | 414,486 | 0 |
+| `plan(world, travel=True)` | 21 | 132 | 484,573 | 0 |
+
+| one command, on case 7's 187 rooms | instructions | card bytes |
+|---|---:|---:|
+| `down`, for scale | 4,641 | 0 |
+| `go to cafeteria`, one room | 34,672 | 0 |
+| `go to level 34`, 33 rooms | 128,278 | 0 |
+| `go to level 107, the ring`, 107 rooms | 210,985 | 0 |
+| `go to level 142`, 141 rooms | 247,035 | 0 |
+| `go to level`, a tie asked back | 214,377 | 13 written |
+
+About 80,000 of every one is finding the place - every room's name
+normalised and fitted, every ring's marks looked up - and about 1,150 a
+room is the walk: a rule pass, a tick and a look for whom the step passed.
+Travelling to Level 142 costs two fifths of walking it, and case 7's
+walkthrough by travel costs 17% more than on foot, because its six journeys
+pay the search six times. Precomputed normalised room names would take most
+of the 80,000 off for about 3 KB of image, and have not been needed. The
+thirteen bytes are the tie's line going to `SILO.ASK`. A journey reads
+nothing: the case's people carry their shift and workplace in the image.
+`CASE7.bin` went from 364,475 bytes to 366,932.
+
+### The stair as a place
+
+On arrival a journey says at most one line about whom the player passed.
+It is derived, not stored - no overlay byte - from `libpresence` over the
+hour and the levels each step crosses, landing to landing:
+
+| | on the stair when | |
+|---|---|---|
+| a person the case names | their shift moves them - home to work as it comes on, work to the Cafeteria as it goes off - for SimSilo's time for that climb | named only once known (`World.knows`) |
+| a shift | the half hour it comes on or goes off (`STAIR.shift_window_h`) | `Second Shift, coming on` |
+| porters | the waking day errands are run in | going the other way, under loads or empty |
+
+The highest row any step passes is the line, so a suspect seen on the way
+outranks the porters who are on the stair all day. `ENCTAB` is the table, a
+row a way of being on the stair, built from `libtravel.rows`.
+
+**A named corpus person would cost card reads, so they are not read.** The
+device could find anybody's shift, workplace and home through the card the
+way `ASK <door>` checks presence - about 390 bytes a household and 820 more
+on a game's first ask - but a journey that read the card for every person
+it might pass would make the stair the expensive thing a move must never
+be. So the case's people carry `Name.shift` and `Name.work`, written at
+build time from the corpus, and the other ten thousand are passed as the
+shift they are on. The victim is passed by nobody.
+
+**A sighting is a fact a case could use.** `libtravel.on_stair(world, turn,
+level)` is the same table asked the other way - who is on the stair there
+and then, known or not - which is what a clue of the shape "the killer was
+seen going down at three" would be checked against. No case uses it yet,
+and walking reports no sightings: a case that made one a clue would have to
+report it on foot as well, which moves `case7.txt`, so that is the case's
+change to make.
+
+`tests/test_travel_fuzz.py` holds the device to `libtravel` on random
+stairs, rings, door marks, case people and deadlines, a reply at a time:
+where a journey ends or stops, whom it passed, the tie, the refusal.
+
 ## What it does not do yet
 
-`GO TO <name>` is travel, which is [#143](../../issues/143): `WHO_FIND`
-already leaves the room their door is on in `WHO_ROOM`, and `WHO_PHRASE`
-already drops the `TO`. A corpus person the world does not hold - not on
-this ring, not in the case - is reachable by name only where the card is
-already answering; finding their door through the card's `lives_at` edge
-is the same walk, and waits for it.
+A corpus person the world does not hold - not on this ring, not in the
+case - is reachable by name only where the card is already answering;
+`GO TO` them through the card's `lives_at` edge is the same walk with a
+card read in front of it, and waits for a case that needs it.
 
 No daemons, no containers, no ranking. No screen mode and no status line:
 `PRWRAP` decides where a line ends, and nothing here has ever told the
