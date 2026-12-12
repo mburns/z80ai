@@ -2524,6 +2524,332 @@ and the database written at 60 people, ids included. A future change cannot
 move version 1 silently. Every other number in this
 README was measured on version 1 and has not been re-measured on version 2.
 
+## Years that happen
+
+```bash
+python data/silo/generate.py --demography 3     # --people is the living
+```
+
+Versions 1 and 2 draw a pedigree and then decide where everybody lived.
+Nothing in them *happened*: everyone has one flat for life and a job from
+the start, and the corpus knows who is related to whom but not who moved out
+after the argument. Version 3 (`history.py`) founds the silo in year 0 and
+runs it a year at a time to the present, and writes down what happened.
+Parameters after SimSilo's `data/silo.toml` and `people.rs` (MIT, Copyright
+(c) 2026 Michael Burns and Simsilo contributors).
+
+`--people` means something different here. It is the living population the
+Birth Lottery aims at, which is the silo's own rule, and not the size of the
+archive. At 10,000 the archive holds everybody who lived in 220 years, which
+is 38,009 people.
+
+- **The founding.** 10,000 people in year 0, aged by the survival curve, so
+  the founders are a stable population and not a cohort of 22-year-olds.
+  The adults pair off, and each child goes to a founding couple who could
+  have had it. A child no couple fits is a founder too, fostered by a
+  household.
+- **Death.** A hazard of `(0.0002 + 3e-5 e^(0.095 age)) × (1.5 − longevity)`.
+  Longevity is a trait with mean 0.5 that children inherit from both
+  parents. Under a year the hazard is `0.01 × (1.5 − longevity)`, and nobody
+  is older than 100, at death or at the present. Fatal
+  injuries load it for working Miners (+0.003 a year) and the three
+  machinery trades (+0.0005). A small cleaning hazard falls on adults. Every
+  death has a cause: natural, in infancy, killed at work, or cleaning.
+- **Pairing.** Singles of 18 to 45, the widowed included, meet at a 3% chance
+  a week. Each chooses among a sample of 24, weighted toward the same crew,
+  class, committee and band of twelve levels and toward a close age, and
+  within ten years. A partner related by a coefficient of relationship of
+  0.05 or more, over four generations, is refused. That is the coefficient
+  SimSilo's `kinship` computes, twice the coancestry, by Wright's path method
+  (`history.Kinship`). Siblings are at 1/2 and first cousins at 1/8. First
+  cousins once removed and half first cousins are at 1/16, so they are
+  refused too. Second cousins, at 1/32, may marry.
+- **The Birth Lottery.** Tickets are last year's deaths plus a quarter of the
+  gap to the target, capped at the least of 260 per 10,000 of the target, 4%
+  of the living, and 1.5 × target / 80. SimSilo's 260 is for its own 10,000.
+  Left absolute, it topped a 20,000 silo out near 15,700. They are drawn by lot among partnered women of 20 to 40 whose
+  husband is 18 to 55. Conception (90%, ours), miscarriage (12%) and
+  stillbirth (2%) collapse into one 77.6% draw per ticket.
+- **Careers.** An apprenticeship at 14, in a parent's trade 45% of the time
+  and otherwise where staff are short. A job at 16 goes to a department
+  short against its weight, and a crew comes with it. A surplus worker
+  transfers from an overstaffed department to a short one at a 2% chance a
+  week. Retirement is at 65, and the title stays on the record with a
+  `retired` year beside it. Capped titles pass by succession as in version 2,
+  but within the year: a holder serves until death or retirement.
+- **Moves.** A couple takes a new flat with any children at home. A newborn
+  is housed with the mother. A single 18-year-old leaves the parents' flat. A
+  widow with no children at home moves out half the time. A child left
+  with no adult goes to an adult sibling or grandparent. A flat emptied in
+  one year is let from the next, so tenancies never touch.
+- **Incidents.** Injuries at a yearly rate per worker: Mining 0.15, the
+  machinery trades 0.05, Supply 0.04, Farms 0.03 and Cafeteria 0.02. A
+  crewmate is named as a witness. A fatal accident names the dead and up to
+  three of their crew. A cleaning names the Sheriff and the Judge. A
+  storyteller adds about one notable incident a year: a rockfall or a pump
+  failure takes a whole crew, a fire takes a corridor, a theft takes a
+  victim and someone from their crew or flat, and a dispute takes two
+  members of a committee. Nobody under 16 is named in any role but a fire's
+  resident. A theft once accused a baby who shared the victim's flat, and
+  `History._event` now refuses that outright.
+
+The department weights are SimSilo's labour split, mapped onto the fourteen
+departments the card and the classifier already know: Farms 22, Mechanical
+12, Supply 12, Nursery 11, Electrical 8, Cafeteria 7, IT 5, Water Treatment
+5, Recycling 4.5, Medical 3.5, Mining 3, Judicial 3, Chemical 3, Sheriff's
+Office 1. Mining is 3 and not SimSilo's 0.8, because 0.8% of a 600-person
+silo is four miners and no crew. The mine is where the Shaft Foreman, the
+Mine Depth Review Board and the rockfalls live. Version 2 had Mining at 12,
+which made the deadliest trade the third largest.
+
+Every subsystem draws from its own `Random`, seeded `seed × 1000 + i`, where
+`i` is the subsystem's place in `history.STREAMS`. Python's tuple hash is
+salted per process, so it cannot seed anything. Incidents write reports and
+change nothing else: a death at work or a cleaning is drawn by the death
+stream, and the incident stream only picks who is named. So a silo with
+incidents switched off has exactly the same people, and a test checks it.
+
+### The population holds, untuned
+
+Living at seed 18, against a target of 10,000. Versions 1 and 2 are drawn at
+10,000 people in all, so for them the target is the archive, not the living:
+
+| year | version 1 | version 2 | version 3 |
+|---:|---:|---:|---:|
+| 0 | 50 | 42 | 10,000 |
+| 20 | 1,100 | 1,054 | 9,956 |
+| 40 | 1,858 | 1,904 | 9,969 |
+| 60 | 2,718 | 2,635 | 9,969 |
+| 80 | 3,290 | 3,091 | 9,984 |
+| 100 | 3,405 | 3,071 | 9,984 |
+| 120 | 3,505 | 3,054 | 9,981 |
+| 140 | 3,620 | 3,034 | 9,986 |
+| 160 | 3,651 | 3,034 | 9,997 |
+| 180 | 3,753 | 3,034 | 9,987 |
+| 200 | 3,494 | 3,038 | 9,971 |
+| 219 | 2,720 | 3,039 | 9,985 |
+
+From year 60 on, version 3's living stayed between 9,928 and 10,017 at
+seeds 18 and 1 to 4: within 0.8% of the target, with nothing tuned. It sits
+about 25 below the target on average, which is where the rule balances. A
+ticket succeeds 77.6% of the time, so the births equal the deaths only when
+a quarter of the gap makes up the shortfall.
+
+The rule scales. At 20,000, seed 18, the living run from 19,941 to 20,000
+over the 220 years, on 131 of the 144 levels. That was measured once and is
+not a test, because it takes 17 s. Much past 20,000 the silo runs out of
+floors before the Lottery runs out of tickets.
+
+Below about 250 the rule cannot hold a silo. The cap of 1.5 × target / 80,
+in whole tickets, gives fewer births than the deaths: at 100 that is one
+ticket a year against 1.3 deaths. At 150, every one of seeds 1 to 10 died
+out, at 200 one did, and at 250 none did. So version 3 refuses a present more
+than 15% off the target, as version 2 refuses a short archive. The message
+says to ask for at least 250 only when the request was small.
+
+### Lives, against SimSilo
+
+For everyone born in years 0 to 120, all of whom are dead by the present:
+
+| | version 1 | version 2 | version 3 | SimSilo |
+|---|---:|---:|---:|---:|
+| life expectancy at birth | 71.4 | 68.0 | 78.0 (77.7-78.0) | 78 |
+| modal age at an adult death | 83 | 74 | 87 (85-88) | 85 |
+| alive at 65 | 74.1% | 69.4% | 84.9% (84.5-84.9%) | 85% |
+| alive at 80 | 28.2% | 29.7% | 56.0% (55.5-56.0%) | 53% |
+| births a year, years 60-219 | 45.4 | 44.7 | 127.7 (127.7-128.9) | about 135 |
+| deaths a year, years 60-219 | 45.1 | 41.9 | 127.8 (127.8-129.1) | about 135 |
+
+Seed 18, with the range over seeds 18 and 1 to 4 in brackets. The mode moves
+between 85 and 88 from seed to seed because the curve is flat at the top.
+Births and deaths run lower than SimSilo's because the same 10,000 live
+longer here than e0 = 78 implies: 10,000 / 78 is 128.
+
+The age pyramid at the present, at seed 18:
+
+| age | version 1 | version 2 | version 3 |
+|---|---:|---:|---:|
+| 0-9 | 21 | 391 | 1,150 |
+| 10-19 | 142 | 428 | 1,237 |
+| 20-29 | 314 | 428 | 1,271 |
+| 30-39 | 492 | 413 | 1,234 |
+| 40-49 | 500 | 397 | 1,298 |
+| 50-59 | 528 | 369 | 1,153 |
+| 60-69 | 375 | 310 | 1,131 |
+| 70-79 | 221 | 186 | 850 |
+| 80-89 | 62 | 72 | 517 |
+| 90-99 | 0 | 8 | 140 |
+| 100 | 0 | 0 | 4 |
+
+Version 3's is the shape a stable population has: flat to fifty, then
+falling.
+
+### Lives that still add up
+
+Every check #125 asked for, at seed 18 with seeds 1 to 4 in brackets.
+Versions 1 and 2 are as measured above:
+
+| check | version 1 | version 2 | version 3 |
+|---|---:|---:|---:|
+| mother older than 45 at a birth | 40 | 0 | 0 at every seed, oldest 40 |
+| father older than 55 at a birth | 44 | 0 | 0, oldest 50 |
+| people with two living spouses | 34 | 0 | 0 |
+| spouse records more than 15 years apart | 220 | 0 | 0, widest 10 |
+| living under 16 with a job | 94 | 0 | 0 |
+| died before 16 with a job | 47 | 0 | 0 |
+| working Sheriffs / Judges / Doctors | 46 / 21 / 28 | 1 / 1 / 6 | 1 / 1 / 6 at every seed |
+| children among the living | 3.5% | 21.6% | 19.0% (19.0-19.6%) |
+| living under 4 | 0 | 129 | 394 (347-406) |
+| people | 10,000 | 9,999 | 38,009 (38,009-38,095) |
+| living | 2,655 | 3,002 | 9,985 (9,963-9,985) |
+| generate and write | 2.9 s | 3.1 s | 27.5-30.4 s |
+
+Generation takes 27.5 to 30.4 s, against version 2's 3.1, and the higher
+figure is not clean. It was taken on a shared machine at a load average of
+18 on 8 cores, when the simulation alone took 8.9 s against 7.0 to 8.0 s on
+a quieter run. The write is the rest of it: the archive is 3.8 times the
+people and 3.8 times the edges (541,587).
+
+The simulation was 14 s before a profile found the founding comparing every
+household against every child with a dataclass `__eq__`. Profiled again
+after the kinship fix, nothing in it stands out: the yearly death draw is
+2.9 s of 19.5 s under the profiler, and the path-method kinship is 0.5 s.
+2.2 million person-years cost about 3 to 4 µs each.
+
+Version 3 runs ten or eleven generations deep, where the drawn versions have
+seven. `founding_father` climbs `father_is` to a founder, and
+`CLIMB_LIMIT` of 8 reaches generation 7. At seed 18, then, 25,260 of the
+30,276 people who are not founders reach theirs, which is 83.4%. The other
+5,016, in generations 8 to 11, find none, so the hop limit shows in this
+corpus again. `tests/test_silo.py` asserts both halves: every generation up
+to 7 answers and every one beyond does not.
+
+### What happened
+
+Events at seed 18, with seeds 1 to 4 in brackets:
+
+| kind | events |
+|---|---:|
+| Injury | 37,145 (37,080-37,516) |
+| Fatal accident | 284 (256-295) |
+| Sending to clean | 64 (64-88) |
+| Theft | 54 (41-54) |
+| Dispute | 46 (45-61) |
+| Fire | 43 (34-43) |
+| Rockfall | 42 (29-45) |
+| Pump failure | 38 (37-48) |
+| Transfer | 3 (2-6) |
+
+Transfers are rare because a 16-year-old is hired where staff are short, so
+a department seldom has a whole worker of surplus. A person lives in 2.2
+flats on average.
+
+Every event is a row in `event` (year, kind, place, cause), with its
+participants in `participant` (event, person, role). Only the notable ones
+become articles: everything but injuries, which are 98.5% of the log, nobody's
+motive, and as articles each cost an FTS row, edges and lead sentences.
+A notable event's title already carries its kind and year ("Rockfall in Year
+132"), so its one edge out is `event_at`, to its place. Every participant has
+a `took_part_in` edge to it, so the walk can go from a person to the pump
+failure and back out to its crew. Events carry no `fact`
+rows, because the `person` view is every subject with facts, and an event
+there would be a person nobody bore. A retirement is a `retired` fact and a
+`retired_in_year` edge.
+
+The residence history is the `tenancy` table, half-open, with one row per
+flat. `residence` keeps the last row per person, which is what `lives_at`,
+`moved_in_year` and every view already mean. So the graph still carries
+only the present, as the section on `lives_at` asks. These three tables are
+new rather than a new shape for `residence`. `CREATE TABLE IF NOT EXISTS`
+adds them to an older file, so `SCHEMA_VERSION` stays where it is. Bumping
+it would move the `meta` row version 1 is pinned on.
+
+### Does a case have a motive now?
+
+```bash
+python data/silo/generate.py --demography 3 --db silo3.db
+python data/silo/cases.py --db silo3.db --seeds 100                   # the baseline
+python data/silo/cases.py --db silo3.db --seeds 100 --motive-report   # the motive
+```
+
+The first made 100 cases from 100 seeds, none refused. The circle is 4.6
+suspects (4 to 6), against 4.9 in version 1 and 5.3 in version 2, and the
+spouse did it 5% of the time. Retirees are left out of the colleague tier,
+because they keep a department and shift on the record without working
+them. They can still be suspects as a spouse, a housemate or a neighbour.
+
+The number #126 asked for is how many suspects in a circle were named in an
+event with the victim, injuries included. It is **0.01 per case**: one
+suspect in one case of 100, and never the killer. The log, as it stands, does
+not discriminate a motive.
+
+The reason is who the victims are. A case kills somebody who died of
+natural causes in the last year, which in a population with e0 = 78 means
+somebody of 77.6 on average, most of them retired. 58 of the 100 victims are
+named in any event at all, and the latest is a median 29 years before the
+death, mostly an injury with a witness long since dead. The suspects are the
+living who were close, and their events are their own: 2.39 of the 4.6 in a
+circle are named in some event, just not one with the victim. An event
+shared with the victim needs a victim who still works, or an event kind that
+lasts, such as a grudge, a debt or an inheritance. Neither is in the log yet.
+
+### The card
+
+`buildcard.py` builds a version 3 card, and `buildworld.py --floors all`
+builds the walkable silo. Both at seed 18, against version 1. The two cards
+share one classifier, trained on version 1's questions, because the
+classifier's labels are `relationpaths.PATHS` and do not change with the
+corpus:
+
+| file | version 1 | version 3 |
+|---|---:|---:|
+| file | version 1 | version 3, every event an article | version 3, notable events only |
+|---|---:|---:|---:|
+| `SILO.bin` | 58.6 KB | 58.9 KB | 58.8 KB |
+| `SILO.IDX` | 5.0 MB | 8.8 MB | 7.1 MB |
+| `SILO.DAT` | 1.2 MB | 9.4 MB | 5.2 MB |
+| `SILO.GRF` | 2.1 MB, 142,749 edges, 21 relations | 10.6 MB, 729,473 edges, 26 relations | 7.9 MB, 541,587 edges, 24 relations |
+| `SILO.NAM` | 0.2 MB, 23,302 names | 1.1 MB, 121,376 names | 0.8 MB, 84,039 names |
+| articles scored in SRAM | 13,302 of 502,016 | 83,302 | 46,030 |
+| `buildworld --floors all` | 358,956 bytes, 187 rooms, 2,088 doors | 862,772 bytes, 223 rooms | 864,938 bytes, 223 rooms, 4,680 doors |
+
+The middle column is the first draft, which made an article of every
+injury. With only the 574 notable events as articles, the event log is 3,238
+edges: 2,664 `took_part_in` and 574 `event_at`. At the 14.6 bytes an edge
+both cards pack at, that is about 47 KB of `SILO.GRF`, against 2.4 MB
+before. Retirements are 25,469 edges more. What is left of the growth is
+people: 38,009 of them against 10,000.
+
+The world still fits its one-byte room ids, with 32 to spare against
+version 1's 68, because 65 floors are opened against 29. It places 6 things
+rather than 10. That is not the history's doing: `items.py` builds its
+puzzle on the first cleaning by name, and at this seed that person never
+married, so the seven things that need a spouse are dropped, as `items.seed`
+reports. No new relation is
+in `relationpaths.PATHS`, so the classifier cannot yet be asked about an
+event. The card carries the edges, and the walk reaches them through
+`LOOKUP` and the record listing.
+
+What it is not:
+
+- **No separation.** SimSilo has separation at about 2.6% a year. `spouse_of`
+  and the `spouse` fact have no end year, and `membership` is keyed by
+  person and cohort, so the end of a marriage cannot be written. A divorcee
+  who remarried would read as two living spouses. Deferred until a marriage
+  has an end in the schema.
+- **No crew history.** `crew_is` and the crew `membership` row are the
+  present crew, with the year it was joined. A transfer is an event, but the
+  crew somebody left is not a row.
+- **A birth does not move a family.** A flat has no size, so a bigger
+  allocation would mean nothing. The newborn moves in with the mother.
+- **No grudges.** Events are what happened, not what anybody felt about
+  them, and `cases.py` does not read them yet.
+- **No planting.** `--plant` with `--demography 3` is refused. `plant._purge`
+  moves deaths earlier, which would leave a participant named in an event
+  after their death, or a tenancy that outlives its tenant: contradictions
+  nobody planted and the key would not list. Making it history-aware means
+  moving or dropping those events and tenancies with the death.
+
 ## Reproducing it
 
 The database is not in git — 42 MB of derived data that three seconds rebuilds
@@ -2545,6 +2871,7 @@ The card is seven files in this directory, in the order they run:
 |---|---|
 | `schema.py` | the database — tables, views, and what is not a table |
 | `generate.py` | the simulation, and the writer |
+| `history.py` | `--demography 3`, a silo lived a year at a time |
 | `authored.py` | written entries, into the same tables — optional, and re-run after `generate.py` |
 | `questions.py` | what a graph walk can reach, against ground truth |
 | `relationpaths.py` | templated questions, labelled with the path they mean |
@@ -2564,7 +2891,7 @@ and they are in git because nothing regenerates them.
 (nobody is their own ancestor, no parent died before their child was born,
 nothing is dated after the present year) and that the three readings of it
 agree — the graph edges, the SQL views, and the fact tables. It runs every
-check against both `--demography` versions. It skips itself if Faker is not
+check against all three `--demography` versions. It skips itself if Faker is not
 installed, so nothing else in the repository needs Faker. CI installs the
 pinned Faker through `requirements-dev.txt`. Until version 2 went in, it did
 not, and CI had never run these tests.
