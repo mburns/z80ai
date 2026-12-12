@@ -5,6 +5,9 @@ SimSilo's catalog, as a Python module the silo can import.
     python tools/simsilo_import.py SIMSILO_DIR            # writes data/silo/simsilo.py
     python tools/simsilo_import.py --check SIMSILO_DIR    # exit 1 if it would change
 
+Exit 2 is any refusal: a clone at another commit or with edited files, a value
+Python cannot write, or a Python older than 3.11.
+
 SimSilo (MIT) simulates a silo of ten thousand week by
 week, and its TOML holds the numbers this repository's silo wants for version 3:
 crops and herds, the plant and its parts, the shops, the roles, the level plan.
@@ -18,11 +21,15 @@ The clone is read as data. Nothing in it is built or run, its commit is read
 from `.git` by hand rather than by asking `git`, and `data/names.toml` is never
 opened: `load` refuses it by name. The commit is pinned below. A clone at any
 other commit is refused, so moving to a newer SimSilo is a deliberate edit to
-`PINNED` in a pull request of its own, and `--check` shows what moved.
+`PINNED` and `BLOBS` in a pull request of its own, and `--check` shows what moved.
+A clone at the right commit with an edited file is refused too: every file read
+must hash to its git blob at the pinned commit.
 
 Where SimSilo leaves a field out, the module carries the default SimSilo's own
-loader fills in (`crates/simsilo-core/src/config.rs`): an asset's units are 1,
-its priority 5, its shop the machine shop; a crop's medium is hydroponic.
+loader fills in. From `crates/simsilo-core/src/config.rs`: an asset's units are
+1, its priority 5, its repair gain 2, and its repairer the machine shop; a
+crop's medium is hydroponic; a herd has one unit. From `catalog.rs:127-135`: a
+part's shop is the machine shop.
 
 `MEASURED_WORKERS` is not in the TOML. It is the measured column of the
 generated departments table in SimSilo's `docs/design.md`, copied with its line
@@ -32,7 +39,8 @@ anchor, because a ten-year baseline run measured it and nothing configures it.
 from __future__ import annotations
 
 import argparse
-import json
+import hashlib
+import math
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -42,11 +50,30 @@ from typing import Any
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10: the module this writes imports there, this cannot
-    sys.exit("simsilo_import.py needs Python 3.11 or later, for tomllib")
+    print("simsilo_import.py needs Python 3.11 or later, for tomllib", file=sys.stderr)
+    sys.exit(2)  # not 1, which --check keeps for drift
 
 REPO = Path(__file__).resolve().parent.parent
 OUTPUT = REPO / "data" / "silo" / "simsilo.py"
 PINNED = "3b942d58b0d2ca117224e91de0dcc846d5d6ef54"
+# The git blob SHA-1 of every file read, at PINNED. Each was confirmed present in
+# the pinned shallow clone's pack, which holds that one commit's objects and no other.
+BLOBS = {
+    "data/crops.toml": "2adcb92ff0e0cabf9fd7d325cc2567c728fa846d",
+    "data/species.toml": "42af40d020831f97a448e9d0552fe586bfdef639",
+    "data/catalog/parts.toml": "48019c254ec3bf7923f36aa2263d4e6086a581cd",
+    "data/catalog/materials.toml": "041325225d667959ae6f3314664f288ca7a07d76",
+    "data/catalog/tools.toml": "c445dbb7bc8ad96af735c1c9f7f42e95fd7f8590",
+    "data/assets.toml": "e68851f6e45297e3572675860a3d6d2296249b5e",
+    "data/stores.toml": "baf58beec6fc43a6240365e09b5b3904471cfe28",
+    "data/catalog/roles.toml": "76a368adc4279b7a7b6f112bdd2f09b360f003e3",
+    "data/catalog/levels.toml": "4f941e1ba17e66bc18db4c3df2dcd894b954dcb7",
+    "data/catalog/items.toml": "1e3cf805ed0d4961e258c25ed80da9a90c2a5446",
+    "data/diet.toml": "42ac30c47fb622314ecceab1dbea002737453396",
+    "data/silo.toml": "b0113fed8d461a60becad8ba320d8c041130db18",
+    "docs/design.md": "cf81dfbf039dc535e252064f31fb16e492103896",
+    "LICENSE": "7bb62090b09f8cd1f54e1308ca70f8b16264a3f7",
+}
 WIDTH = 100
 REFUSED = "names.toml"
 
@@ -64,6 +91,16 @@ def load(root: Path, relative: str) -> Row:
         raise ValueError(f"{relative}: the import never reads SimSilo's names")
     with (root / relative).open("rb") as fh:
         return tomllib.load(fh)
+
+
+def blob_sha(data: bytes) -> str:
+    """The SHA-1 git gives a file's bytes as a blob."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def dirty(root: Path) -> list[str]:
+    """Every file read whose bytes are not its blob at the pinned commit."""
+    return [rel for rel, sha in BLOBS.items() if blob_sha((root / rel).read_bytes()) != sha]
 
 
 def head_commit(root: Path) -> str:
@@ -220,6 +257,9 @@ SPECIES = Shape("Species", "A herd, flock, or stock: breeders, litters, losses, 
     Field("grow_days", "float", _real("grow_days")),
     Field("mortality", "float", _real("mortality_per_year")),
     Field("initial_growers", "float", _real("initial_growers", 0.0)),
+    Field("breeders_of_grown", "float", _real("breeders_of_grown")),
+    Field("breeder_feed_kg_day", "float", _real("breeder_feed_kg_day")),
+    Field("grower_feed_kg_day", "float", _real("grower_feed_kg_day")),
     Field("units", "int", _count("units", 1)),
     Field("equipment", "str", _text("equipment", "")),
     Field("feed", PAIRS, _pairs("feed", "resource", "share")),
@@ -389,6 +429,14 @@ FREIGHT = Shape("Freight", "Porters: hours to carry a tonne 100 m of stair, and 
     Field("parcels_h_per_person_day", "float", _real("parcels_h_per_person_day")),
 ))
 
+LABOR = Shape("LaborDepartment", "A labour department: triage priority, bands, night shift.", (
+    Field("name", "str", _text("name")),
+    Field("priority", "int", _count("priority")),
+    Field("h_per_person_day", "float", _real("h_per_person_day", 0.0)),
+    Field("bands", STRS, _texts("bands")),
+    Field("night_share", "float", _real("night_share", 0.0)),
+))
+
 STAIR = Shape("Stair", "The stair at a change of shift: width, flow, and crowding.", (
     Field("width_m", "float", _real("stair_width_m")),
     Field("flow_per_min_m", "float", _real("stair_flow_per_min_m")),
@@ -424,7 +472,7 @@ SILO = Shape("Silo", (
 
 SHAPES = (CROP, FARM, SPECIES, PART, MATERIAL, TOOL, SYSTEM, ASSET, ROLE, DEPARTMENT,
           TRAINING, BAND, ITEM, FOOD, DIET, INJURY, BIOSECURITY, METHOD, STORAGE, FREIGHT,
-          STAIR, SILO)
+          LABOR, STAIR, SILO)
 
 # Every file read, in the order the tables appear in the module.
 SOURCES = (
@@ -463,8 +511,11 @@ def tables(root: Path) -> list[Table]:
         return tuple(shape.make(row) for row in rows)
 
     workers, anchor = measured_workers(root)
-    stores = toml["data/stores.toml"]["initial_parts"]
-    parts = {str(row["part"]): float(row["count"]) for row in stores}
+    stores = toml["data/stores.toml"]
+    parts = {str(row["part"]): float(row["count"]) for row in stores["initial_parts"]}
+    stock = {str(row["resource"]): float(row["kg"]) for row in stores["initial_stock"]}
+    if (len(parts), len(stock)) != (len(stores["initial_parts"]), len(stores["initial_stock"])):
+        raise ValueError("data/stores.toml names a part or resource twice")
     return [
         Table("CROPS", "tuple[Crop, ...]", "data/crops.toml [[crops]]",
               many(CROP, crops["crops"])),
@@ -482,6 +533,8 @@ def tables(root: Path) -> list[Table]:
               many(SYSTEM, toml["data/catalog/tools.toml"]["system"])),
         Table("ASSETS", "tuple[Asset, ...]", "data/assets.toml [[assets]]",
               many(ASSET, toml["data/assets.toml"]["assets"])),
+        Table("INITIAL_STOCK", "dict[str, float]", "data/stores.toml [[initial_stock]], in kg",
+              stock),
         Table("INITIAL_PARTS", "dict[str, float]", "data/stores.toml [[initial_parts]]", parts),
         Table("ROLES", "tuple[Department, ...]", "data/catalog/roles.toml [[department]]",
               many(DEPARTMENT, roles["department"])),
@@ -498,6 +551,8 @@ def tables(root: Path) -> list[Table]:
               BIOSECURITY.make(silo["biosecurity"])),
         Table("STORAGE", "Storage", "data/silo.toml [storage]", STORAGE.make(silo["storage"])),
         Table("FREIGHT", "Freight", "data/silo.toml [freight]", FREIGHT.make(silo["freight"])),
+        Table("LABOR_DEPARTMENTS", "tuple[LaborDepartment, ...]",
+              "data/silo.toml [labor] departments", many(LABOR, silo["labor"]["departments"])),
         Table("STAIR", "Stair", "data/silo.toml [layout], the stair_* and crowd_* keys",
               STAIR.make(silo["layout"])),
         Table("SILO", "Silo", "data/silo.toml, each field's key beside it in class Silo",
@@ -509,6 +564,14 @@ def tables(root: Path) -> list[Table]:
 
 # ---------------------------------------------------------------------------
 # Writing Python
+
+
+def quoted(text: str) -> str:
+    """A double-quoted Python string, all ASCII: `ascii()` escapes, with \\x, \\u, or \\U."""
+    body = ascii(text)[1:-1]
+    if ascii(text)[0] == "'":  # ascii() chose single quotes: unescape them, escape doubles
+        body = body.replace("\\'", "'").replace('"', '\\"')
+    return f'"{body}"'
 
 
 def literal(value: object) -> str:
@@ -524,7 +587,9 @@ def literal(value: object) -> str:
     if isinstance(value, dict):
         return "{" + ", ".join(f"{literal(k)}: {literal(v)}" for k, v in value.items()) + "}"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=True)
+        return quoted(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{value!r} has no Python literal; SimSilo should not hold one")
     if isinstance(value, bool | int | float):
         return repr(value)
     raise TypeError(f"no literal for {type(value).__name__}")
@@ -583,6 +648,9 @@ def module(root: Path) -> str:
     if commit != PINNED:
         raise ValueError(f"{root} is at {commit}; this tool pins {PINNED}. "
                          "Move PINNED in a pull request of its own to re-import.")
+    edited = dirty(root)
+    if edited:
+        raise ValueError(f"the clone is dirty: {', '.join(edited)}")
     notice = (root / "LICENSE").read_text().rstrip("\n").splitlines()
     out = [
         "# Generated by tools/simsilo_import.py; do not edit.",

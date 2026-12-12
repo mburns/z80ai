@@ -147,6 +147,27 @@ def test_every_asset_repairs_at_simsilos_gain_of_two(simsilo):
     assert {a.repair_gain for a in simsilo.ASSETS} == {2.0}
 
 
+def test_pigs_eat_what_species_toml_says(simsilo):
+    pigs = next(s for s in simsilo.SPECIES if s.name == "pigs")
+
+    assert (pigs.breeder_feed_kg_day, pigs.grower_feed_kg_day) == (2.5, 1.7)
+    assert pigs.breeders_of_grown == 0.5
+
+
+def test_the_founding_store_holds_400_tonnes_of_canned_food(simsilo):
+    assert simsilo.INITIAL_STOCK["Canned"] == 400000.0
+    assert simsilo.INITIAL_STOCK["Salt"] == 40000.0
+
+
+def test_labour_departments_carry_priority_and_night_share(simsilo):
+    medical = next(d for d in simsilo.LABOR_DEPARTMENTS if d.name == "medical")
+    porters = next(d for d in simsilo.LABOR_DEPARTMENTS if d.name == "porters")
+
+    assert len(simsilo.LABOR_DEPARTMENTS) == 12
+    assert (medical.priority, medical.night_share) == (2, 0.35)
+    assert (porters.priority, porters.night_share) == (3, 0.0)
+
+
 def test_blight_and_plague_rates_are_simsilos(simsilo):
     assert simsilo.BIOSECURITY.blight_per_block_year == 0.05
     assert simsilo.BIOSECURITY.plague_per_herd_year == 0.1
@@ -168,15 +189,6 @@ def test_the_header_carries_simsilos_mit_notice_and_commit(simsilo):
     assert simsilo.COMMIT in header
 
 
-def test_simsilos_names_were_never_read(simsilo):
-    # By file and key name, never by content: the test does not open the names
-    # either. Nothing came from names.toml, and no table is named for names.
-    tables = {name for name in vars(simsilo) if name.isupper()}
-
-    assert not any(source.endswith("names.toml") for source in simsilo.SOURCES)
-    assert not any("NAME" in table for table in tables)
-
-
 def test_the_import_refuses_to_open_names_toml(importer, tmp_path):
     (tmp_path / "data").mkdir()
 
@@ -187,6 +199,23 @@ def test_the_import_refuses_to_open_names_toml(importer, tmp_path):
 def test_the_module_parses_as_python_3_10():
     # CI's matrix imports it on 3.10 for real; this catches newer syntax anywhere.
     ast.parse(MODULE.read_text(), feature_version=(3, 10))
+
+
+def test_strings_are_written_as_ascii_python_that_reads_back_the_same(importer):
+    text = "it's \"quoted\", a back\\slash, " + chr(0xE9) + chr(0x2013) + chr(0x1F6A7) + "\n"
+
+    written = importer.literal(text)
+
+    assert written.isascii()
+    assert written.startswith('"')
+    assert ast.literal_eval(written) == text
+
+
+def test_a_non_finite_number_is_refused(importer):
+    with pytest.raises(ValueError, match="no Python literal"):
+        importer.literal(float("inf"))
+    with pytest.raises(ValueError, match="no Python literal"):
+        importer.literal(float("nan"))
 
 
 # --- Against the clone, where there is one ----------------------------------
@@ -202,3 +231,43 @@ def test_check_fails_when_the_module_has_drifted(importer, clone, tmp_path):
     drifted.write_text(drifted.read_text().replace("units=12.0", "units=13.0", 1))
 
     assert importer.main(["--check", "--output", str(drifted), str(clone)]) == 1
+
+
+def _copy_of(clone: Path, importer, dest: Path) -> Path:
+    """The files the import reads, and enough of .git to name the commit."""
+    for rel in [*importer.BLOBS, ".git/HEAD", ".git/packed-refs"]:
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(clone / rel, dest / rel)
+    shutil.copytree(clone / ".git" / "refs", dest / ".git" / "refs")
+    return dest
+
+
+def test_a_copy_of_the_clone_imports_like_the_clone(importer, clone, tmp_path):
+    copy = _copy_of(clone, importer, tmp_path / "copy")
+
+    assert importer.main(["--check", str(copy)]) == 0
+
+
+def test_a_clone_with_an_edited_file_is_refused_as_dirty(importer, clone, tmp_path, capsys):
+    copy = _copy_of(clone, importer, tmp_path / "copy")
+    assets = copy / "data" / "assets.toml"
+    assets.write_text(assets.read_text().replace("units = 12.0", "units = 13.0", 1))
+
+    assert importer.main(["--check", str(copy)]) == 2
+    assert "the clone is dirty: data/assets.toml" in capsys.readouterr().err
+
+
+def test_the_import_opens_only_its_listed_sources(importer, clone, monkeypatch):
+    opened: list[str] = []
+    real_open = Path.open
+
+    def recording_open(self, *args, **kwargs):
+        opened.append(Path(self).relative_to(clone).as_posix())
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", recording_open)
+    importer.tables(clone)
+
+    assert opened  # the recorder saw the reads, so the next line means something
+    assert set(opened) <= set(importer.SOURCES)
+    assert "data/names.toml" not in opened

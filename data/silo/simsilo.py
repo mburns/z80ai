@@ -96,6 +96,9 @@ class Species:
     grow_days: float
     mortality: float
     initial_growers: float
+    breeders_of_grown: float
+    breeder_feed_kg_day: float
+    grower_feed_kg_day: float
     units: int
     equipment: str
     feed: tuple[tuple[str, float], ...]
@@ -313,6 +316,17 @@ class Freight:
     h_per_t_100m_up: float
     h_per_t_100m_down: float
     parcels_h_per_person_day: float
+
+
+@dataclass(frozen=True)
+class LaborDepartment:
+    """A labour department: triage priority, bands, night shift."""
+
+    name: str
+    priority: int
+    h_per_person_day: float
+    bands: tuple[str, ...]
+    night_share: float
 
 
 @dataclass(frozen=True)
@@ -763,6 +777,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=180.0,
         mortality=0.05,
         initial_growers=1500.0,
+        breeders_of_grown=0.5,
+        breeder_feed_kg_day=2.5,
+        grower_feed_kg_day=1.7,
         units=4,
         equipment="",
         feed=(
@@ -783,6 +800,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=240.0,
         mortality=0.2,
         initial_growers=430000.0,
+        breeders_of_grown=0.5,
+        breeder_feed_kg_day=0.01,
+        grower_feed_kg_day=0.0037,
         units=4,
         equipment="ras",
         feed=(
@@ -804,6 +824,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=240.0,
         mortality=0.05,
         initial_growers=550.0,
+        breeders_of_grown=0.5,
+        breeder_feed_kg_day=1.5,
+        grower_feed_kg_day=1.0,
         units=2,
         equipment="",
         feed=(("Forage", 0.7), ("Residue", 0.3)),
@@ -818,6 +841,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=200.0,
         mortality=0.05,
         initial_growers=270.0,
+        breeders_of_grown=0.5,
+        breeder_feed_kg_day=1.2,
+        grower_feed_kg_day=0.8,
         units=2,
         equipment="",
         feed=(("Forage", 0.5), ("Residue", 0.5)),
@@ -832,6 +858,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=120.0,
         mortality=0.5,
         initial_growers=2600.0,
+        breeders_of_grown=0.5,
+        breeder_feed_kg_day=0.11,
+        grower_feed_kg_day=0.05,
         units=4,
         equipment="",
         feed=(
@@ -852,6 +881,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=40.0,
         mortality=0.3,
         initial_growers=20.0,
+        breeders_of_grown=1.0,
+        breeder_feed_kg_day=0.25,
+        grower_feed_kg_day=0.1,
         units=4,
         equipment="",
         feed=(("Nectar", 1.0),),
@@ -866,6 +898,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=84.0,
         mortality=0.15,
         initial_growers=4000.0,
+        breeders_of_grown=0.5,
+        breeder_feed_kg_day=0.25,
+        grower_feed_kg_day=0.12,
         units=4,
         equipment="",
         feed=(("Forage", 0.7), ("Residue", 0.2), ("FeedGrain", 0.1)),
@@ -880,6 +915,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=60.0,
         mortality=0.2,
         initial_growers=1000.0,
+        breeders_of_grown=0.5,
+        breeder_feed_kg_day=0.15,
+        grower_feed_kg_day=0.1,
         units=2,
         equipment="",
         feed=(("FeedGrain", 0.7), ("Duckweed", 0.2), ("KitchenWaste", 0.1)),
@@ -894,6 +932,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=60.0,
         mortality=0.0,
         initial_growers=3000.0,
+        breeders_of_grown=1.0,
+        breeder_feed_kg_day=0.3,
+        grower_feed_kg_day=0.0,
         units=4,
         equipment="",
         feed=(("Residue", 0.9), ("KitchenWaste", 0.1)),
@@ -908,6 +949,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=14.0,
         mortality=0.5,
         initial_growers=2500.0,
+        breeders_of_grown=1.0,
+        breeder_feed_kg_day=0.0,
+        grower_feed_kg_day=0.4,
         units=4,
         equipment="",
         feed=(("Spoiled", 0.8), ("KitchenWaste", 0.2)),
@@ -922,6 +966,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=300.0,
         mortality=0.1,
         initial_growers=100.0,
+        breeders_of_grown=1.0,
+        breeder_feed_kg_day=0.06,
+        grower_feed_kg_day=0.04,
         units=1,
         equipment="",
         feed=(("FishOffal", 0.6), ("OtherMeat", 0.2), ("Fish", 0.2)),
@@ -936,6 +983,9 @@ SPECIES: tuple[Species, ...] = (
         grow_days=365.0,
         mortality=0.08,
         initial_growers=60.0,
+        breeders_of_grown=1.0,
+        breeder_feed_kg_day=0.35,
+        grower_feed_kg_day=0.25,
         units=1,
         equipment="",
         feed=(("FeedGrain", 0.5), ("FishOffal", 0.3), ("KitchenWaste", 0.2)),
@@ -2515,6 +2565,72 @@ ASSETS: tuple[Asset, ...] = (
 )
 
 
+# data/stores.toml [[initial_stock]], in kg
+INITIAL_STOCK: dict[str, float] = {
+    "Wheat": 324000.0,
+    "Potato": 315000.0,
+    "Soy": 100000.0,
+    "Oil": 9000.0,
+    "Vegetables": 360000.0,
+    "Fish": 36000.0,
+    "Pork": 40000.0,
+    "Lard": 11000.0,
+    "OtherMeat": 7200.0,
+    "Eggs": 16000.0,
+    "GoatMilk": 36000.0,
+    "Forage": 100000.0,
+    "FeedGrain": 150000.0,
+    "Duckweed": 100000.0,
+    "Residue": 200000.0,
+    "KitchenWaste": 20000.0,
+    "FishMeal": 10000.0,
+    "Steel": 20000000.0,
+    "Copper": 2000000.0,
+    "Plastic": 5000000.0,
+    "Glass": 2000000.0,
+    "Electronics": 5000000.0,
+    "Aluminum": 3000000.0,
+    "Timber": 500000.0,
+    "Fruit": 36000.0,
+    "Barley": 40000.0,
+    "Mushrooms": 45000.0,
+    "Ethanol": 8000.0,
+    "Sphagnum": 2000.0,
+    "Dressings": 1000.0,
+    "Salt": 40000.0,
+    "Iodide": 1000.0,
+    "Canned": 400000.0,
+    "Dried": 300000.0,
+    "Pickled": 100000.0,
+    "Salted": 40000.0,
+    "FreezeDried": 20000.0,
+    "MineralMeal": 5000.0,
+    "Clay": 500000.0,
+    "Solder": 200000.0,
+    "Nickel": 300000.0,
+    "Tungsten": 20000.0,
+    "Rice": 100000.0,
+    "Peanuts": 30000.0,
+    "NutButter": 20000.0,
+    "Honey": 2000.0,
+    "Nectar": 5000.0,
+    "Paper": 20000.0,
+    "Rubber": 40000.0,
+    "Bleach": 2000.0,
+    "Antibiotics": 300.0,
+    "Anesthetic": 2000.0,
+    "Insulin": 5.0,
+    "Vaccines": 20000.0,
+    "Analgesic": 3.0,
+    "Lubricant": 30000.0,
+    "Refrigerant": 5000.0,
+    "Concrete": 2000000.0,
+    "Limestone": 200000.0,
+    "LarvaeMeal": 2000.0,
+    "WormMeal": 5000.0,
+}
+
+
 # data/stores.toml [[initial_parts]]
 INITIAL_PARTS: dict[str, float] = {
     "bolts_nuts_washers": 50000.0,
@@ -3678,6 +3794,89 @@ FREIGHT: Freight = Freight(
     h_per_t_100m_up=6.4,
     h_per_t_100m_down=3.2,
     parcels_h_per_person_day=0.05,
+)
+
+
+# data/silo.toml [labor] departments
+LABOR_DEPARTMENTS: tuple[LaborDepartment, ...] = (
+    LaborDepartment(
+        name="maintenance",
+        priority=1,
+        h_per_person_day=0.0,
+        bands=("mechanical", "farms", "processing", "supply"),
+        night_share=0.3,
+    ),
+    LaborDepartment(
+        name="farms",
+        priority=1,
+        h_per_person_day=0.0,
+        bands=("farms",),
+        night_share=0.2,
+    ),
+    LaborDepartment(
+        name="animals",
+        priority=1,
+        h_per_person_day=0.0,
+        bands=("animals",),
+        night_share=0.15,
+    ),
+    LaborDepartment(
+        name="kitchens",
+        priority=2,
+        h_per_person_day=0.17,
+        bands=("residential",),
+        night_share=0.2,
+    ),
+    LaborDepartment(
+        name="medical",
+        priority=2,
+        h_per_person_day=0.02,
+        bands=("Hospital", "residential"),
+        night_share=0.35,
+    ),
+    LaborDepartment(
+        name="sanitation",
+        priority=2,
+        h_per_person_day=0.14,
+        bands=(),
+        night_share=0.3,
+    ),
+    LaborDepartment(
+        name="processing",
+        priority=3,
+        h_per_person_day=0.0,
+        bands=("processing", "supply"),
+        night_share=0.0,
+    ),
+    LaborDepartment(name="porters", priority=3, h_per_person_day=0.0, bands=(), night_share=0.0),
+    LaborDepartment(
+        name="mine",
+        priority=4,
+        h_per_person_day=0.0165,
+        bands=("Deep",),
+        night_share=0.0,
+    ),
+    LaborDepartment(
+        name="education",
+        priority=4,
+        h_per_person_day=0.0,
+        bands=("residential",),
+        night_share=0.0,
+    ),
+    LaborDepartment(
+        name="sheriff",
+        priority=3,
+        h_per_person_day=0.01,
+        bands=("Top", "residential"),
+        night_share=0.4,
+    ),
+    LaborDepartment(
+        name="admin",
+        priority=5,
+        h_per_person_day=0.26,
+        bands=("Administration", "IT", "residential"),
+        night_share=0.0,
+    ),
 )
 
 
