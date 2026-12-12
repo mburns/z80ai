@@ -39,6 +39,10 @@ ticket rule and caps, miscarriage and stillbirth, apprenticeship at 14,
 the weekly transfer chance and retirement at 65. The department sizes come
 from SimSilo's measured workers, and the job titles, their weights and the
 home levels from its `roles.toml` and `levels.toml`, by way of `economy.py`.
+The plant - its units, wear, upkeep hours, parts bills, shops and parts
+stock - is its `assets.toml` and `parts.toml`, run a year at a time by
+`upkeep.py`, and a plant in good order fails about once a year, its
+storyteller's rate.
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ import economy
 import generate as g
 import motives
 import schema
+import upkeep
 from generate import NOW, SHIFTS, Cohort, Event, Person, World
 
 #: Version 3's departments: SimSilo's titles and level plan; see `economy`.
@@ -65,7 +70,7 @@ Home = tuple[int, int, str]
 #: position.
 STREAMS: tuple[str, ...] = ("founding", "names", "death", "careers", "committees",
                             "pairing", "births", "moves", "incidents", "school",
-                            "traits", "motives")
+                            "traits", "motives", "plant")
 STRIDE = 1_000
 
 # --- death --------------------------------------------------------------------
@@ -203,11 +208,14 @@ TITLE_DEPARTMENT: dict[str, str] = {
 #: Event kinds, which are also article titles. "Cleaning" is already a fate,
 #: so the event is the sending.
 INJURY, ACCIDENT, SENDING, TRANSFERRED = "Injury", "Fatal accident", "Sending to clean", "Transfer"
-#: The storyteller: one notable incident every other year, of these kinds.
+#: The storyteller: one notable incident every third year, of these kinds.
 #: Thefts and disputes were here too; they are people's doing, so
-#: `motives.Ledger` draws them from traits and who meets whom.
-STORY: dict[str, float] = {"Rockfall": 2, "Fire": 2, "Pump failure": 2}
-STORY_RATE = 0.5
+#: `motives.Ledger` draws them from traits and who meets whom. Pump failures
+#: were here as well, at the same rate as each of these; the plant's ledger
+#: (`upkeep.py`) writes them now, with a cause, so the rate is what it was
+#: for the two kinds left.
+STORY: dict[str, float] = {"Rockfall": 2, "Fire": 2}
+STORY_RATE = 1 / 3
 CAUSES: dict[str, tuple[str, ...]] = {
     "Mining": ("loose rock", "a drill", "a haulage cart"),
     "Mechanical": ("a machine", "a burn", "a fall"),
@@ -219,7 +227,6 @@ CAUSES: dict[str, tuple[str, ...]] = {
     "Recycling": ("a dropped load", "a fall on the stairs", "a sharp edge"),
     "Rockfall": ("a ceiling gave way", "a blasting error"),
     "Fire": ("old wiring", "a stove", "solvent"),
-    "Pump failure": ("a seal", "a bearing", "silt"),
     SENDING: ("asked to clean", "sentenced"),
 }
 #: The most people named in one report, for the incidents that take a crew
@@ -227,7 +234,7 @@ CAUSES: dict[str, tuple[str, ...]] = {
 WITNESSES = 3
 CORRIDOR = 8
 EVENT_KINDS: tuple[str, ...] = (INJURY, ACCIDENT, SENDING, TRANSFERRED, *STORY,
-                                *motives.KINDS)
+                                *motives.KINDS, *upkeep.KINDS)
 #: The kinds that always become articles and edges. Every event is in the
 #: `event` and `participant` tables; an injury is most of them and nobody's
 #: motive, and as an article it cost an FTS row, edges and two lead sentences
@@ -361,9 +368,12 @@ class History:
     draws only from its own stream.
     """
 
-    def __init__(self, seed: int, target: int, incidents: bool = True) -> None:
+    def __init__(self, seed: int, target: int, incidents: bool = True,
+                 plant: bool = True) -> None:
         self.target = target
         self.incidents = incidents
+        #: The plant writes reports too, so it runs only with the incidents.
+        self.plant = plant and incidents
         self.rng = {name: stream(seed, name) for name in STREAMS}
         self.names = g.Names(seed)
         self.flats = _Flats(self.rng["moves"])
@@ -388,6 +398,8 @@ class History:
         self.had: set[tuple[int, int]] = set()
         #: Possessions, grudges and debts; it runs only with the incidents.
         self.ledger = motives.Ledger(self)
+        #: The units, parts and shops (`upkeep.py`).
+        self.upkeep = upkeep.Upkeep(self)
 
     # --- people -------------------------------------------------------------
 
@@ -549,6 +561,8 @@ class History:
             self._year_moves(year, deaths)
             if self.incidents:
                 self._year_incidents(year, deaths)
+                if self.plant:
+                    self.upkeep.year(year)
                 self.ledger.year(year, [p for p, _, _ in deaths])
             self.flats.settle()
             self.deaths_last = len(deaths)
@@ -910,8 +924,8 @@ class History:
         """One notable incident, with the people it touched drawn from the
         graph: a crew or a corridor."""
         cause = rng.choice(CAUSES[kind])
-        if kind in ("Rockfall", "Pump failure"):
-            dept = "Mining" if kind == "Rockfall" else "Water Treatment"
+        if kind == "Rockfall":
+            dept = "Mining"
             crews = sorted(n for n in self.crews
                            if self.crews[n] and n.startswith(dept))
             if crews:
@@ -949,6 +963,9 @@ class History:
         world.crew_joined = self.crew_since
         self.ledger.settle(NOW)
         world.ledger = self.ledger
+        if self.plant:
+            self.upkeep.settle()
+            world.upkeep = self.upkeep
         crews = {n: c for n, c in self.cohorts.items()
                  if c.kind != "crew" or self.crews.get(n)}
         world.cohorts.update(crews)
@@ -967,9 +984,9 @@ def _poisson(rng: Random, mean: float) -> int:
     return k
 
 
-def simulate(seed: int, target: int, incidents: bool = True) -> World:
+def simulate(seed: int, target: int, incidents: bool = True, plant: bool = True) -> World:
     """Version 3: found the silo and run it to the present."""
-    return History(seed, target, incidents).run()
+    return History(seed, target, incidents, plant).run()
 
 
 # --- writing ------------------------------------------------------------------
@@ -1034,7 +1051,8 @@ def corpus(world: World) -> tuple[list[Article], list[Edge], list[Article]]:
         types.append((source, "event", e.title))
         edges.append((source, e.title, "event_at", e.place))
     more, kinds = motives.corpus(world)
-    return articles + more, edges, types + kinds
+    plant, links, typed = upkeep.corpus(world)
+    return articles + more + plant, edges + links, types + kinds + typed
 
 
 def store(db: sqlite3.Connection, world: World) -> None:
@@ -1055,3 +1073,4 @@ def store(db: sqlite3.Connection, world: World) -> None:
         [(source, e.index, world.people[i].name, role)
          for e in world.events for i, role in e.roles])
     motives.store(db, world)
+    upkeep.store(db, world)

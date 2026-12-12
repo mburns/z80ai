@@ -19,10 +19,16 @@ its name and its contents: `tests/test_buildworld.py` and
   because a cleaning here is an execution.
 - **Seven departments move** to SimSilo's band for their work
   (`simsilo.LEVELS`); the other seven already sit in theirs.
+- **The plant** (phase 3): SimSilo's asset classes as named units, each
+  kept by a department, and the counted parts their bills use. `upkeep.py`
+  runs them a year at a time.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+import simsilo
 from generate import DEPARTMENTS
 
 #: department -> home level under version 3, where it differs from version
@@ -164,3 +170,120 @@ ROLE_TITLE: dict[str, str] = {
     "mayor_office": "", "judicial": "", "it": "", "records": "Records Clerk",
     "lottery_office": "Lottery Clerk",
 }
+
+# --- the plant (phase 3) ----------------------------------------------------------
+
+#: SimSilo asset class (`simsilo.ASSETS`) -> the units version 3 names in it.
+#: SimSilo's one 275 MW generator is three sets here, each a third of its
+#: hours and its parts bill, so the authored log of Generator Three stays
+#: true. Left out: the per-m2 and per-person aggregates, which have no unit
+#: to name (grow lights, hydroponics, structure, domestic), and five small
+#: classes no department here keeps (composters, the mushroom house, UV
+#: lamps, the freeze dryer, the cryobank). SimSilo's still is the Distillery
+#: and its servers the Server Room: "Still" is an adverb in every question,
+#: and "Servers" is one letter from the Cafeteria's Server.
+UNIT_TITLES: dict[str, tuple[str, ...]] = {
+    "generator": ("Generator One", "Generator Two", "Generator Three"),
+    "backup_generator": ("Backup Generator",),
+    "sump_pumps": tuple(f"Sump Pump {n}" for n in range(1, 13)),
+    "water_lift": tuple(f"Lift Pump {n}" for n in range(1, 21)),
+    "chillers": tuple(f"Chiller {n}" for n in range(1, 11)),
+    "ventilation": tuple(f"Air Handler {n}" for n in range(1, 21)),
+    "water_treatment": ("Treatment Train 1", "Treatment Train 2"),
+    "sewage_digesters": ("Digester 1", "Digester 2"),
+    "fish_tanks": ("Fish Tanks",),
+    "machine_shop": ("Machine Shop",),
+    "electronics_lab": ("Electronics Lab",),
+    "pump_shop": ("Pump Shop",),
+    "motor_shop": ("Motor Shop",),
+    "plumbing_shop": ("Plumbing Shop",),
+    "brewery_and_still": ("Distillery",),
+    "cold_store": ("Cold Store",),
+    "salt_works": ("Salt Works",),
+    "recycler": ("Recycler",),
+    "paper_mill": ("Paper Mill",),
+    "pharmacy": ("Pharmacy",),
+    "servers": ("Server Room",),
+    "library": ("Library",),
+    "chem_plant": ("Chem Plant",),
+    "mine_works": ("Mine Works",),
+}
+
+#: Unit -> the year it was taken out of service, after which it wears, uses
+#: and fails nothing. The authored "Maintenance Log: Generator Three" says
+#: Generator One was taken down in year 206, and a report of it tripping
+#: in year 211 would make that entry a lie.
+OUT_OF_SERVICE: dict[str, int] = {"Generator One": 206}
+
+#: SimSilo asset class -> the department that keeps it.
+ASSET_DEPARTMENT: dict[str, str] = {
+    "generator": "Mechanical", "backup_generator": "Mechanical", "chillers": "Mechanical",
+    "ventilation": "Mechanical", "machine_shop": "Mechanical", "motor_shop": "Mechanical",
+    "sump_pumps": "Water Treatment", "water_lift": "Water Treatment",
+    "water_treatment": "Water Treatment", "sewage_digesters": "Water Treatment",
+    "pump_shop": "Water Treatment", "plumbing_shop": "Water Treatment",
+    "electronics_lab": "Electrical", "servers": "IT", "fish_tanks": "Farms",
+    "cold_store": "Supply", "library": "Supply", "paper_mill": "Supply",
+    "pharmacy": "Medical", "recycler": "Recycling", "chem_plant": "Chemical",
+    "brewery_and_still": "Chemical", "salt_works": "Chemical", "mine_works": "Mining",
+}
+
+#: The asset classes that are shops: they make parts and mend the plant.
+SHOPS: tuple[str, ...] = ("machine_shop", "pump_shop", "motor_shop", "plumbing_shop",
+                          "electronics_lab")
+
+#: SimSilo part (`simsilo.PARTS`) -> its title, for the parts the units'
+#: bills name. SimSilo's names are catalogue lines ("bolts_nuts_washers");
+#: these are what a store clerk would write on a slip.
+PART_TITLES: dict[str, str] = {
+    "bolts_nuts_washers": "Bolts and Nuts", "bronze_bushings": "Bronze Bushings",
+    "babbitt_bearings": "Babbitt Bearings", "ball_bearings": "Ball Bearings",
+    "leather_cup_seals": "Leather Cup Seals", "fiber_gaskets_and_packing": "Gaskets and Packing",
+    "rubber_seals_and_hose": "Rubber Seals and Hose", "bioplastic_o_rings": "O-Rings",
+    "casings_impellers_housings": "Impellers and Casings",
+    "shafts_and_gears": "Shafts and Gears", "belts_chain_rope": "Belts and Chain",
+    "pipe_and_fittings": "Pipe Fittings", "valves_and_taps": "Valves and Taps",
+    "insulated_cable": "Insulated Cable",
+    "transformers_relays_contactors": "Relays and Contactors", "motors": "Electric Motors",
+    "passives": "Resistors and Capacitors", "semiconductors_and_boards": "Circuit Boards",
+    "panes_bottles_jars_tubes": "Glassware", "lenses": "Lenses", "hurd_board": "Hurd Board",
+}
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One named piece of plant: a share of a SimSilo asset class."""
+
+    title: str
+    asset: simsilo.Asset
+    department: str
+    level: int
+    #: Of the class's per-unit hours and parts bill: a third for each
+    #: generator, otherwise one.
+    share: float
+
+
+def unit_level(asset: simsilo.Asset, department: str) -> int:
+    """The department's home level when it is inside the class's SimSilo
+    band, and otherwise the band's first level: the generators share
+    Mechanical's Level 140, the sump pumps start the Deep at 141."""
+    first, last = asset.levels[0]
+    home = DEPARTMENTS_V3[department][0]
+    return home if first <= home <= last else first
+
+
+def _units() -> tuple[Unit, ...]:
+    out: list[Unit] = []
+    for asset in simsilo.ASSETS:
+        titles = UNIT_TITLES.get(asset.name, ())
+        dept = ASSET_DEPARTMENT.get(asset.name, "")
+        out += [Unit(t, asset, dept, unit_level(asset, dept), asset.units / len(titles))
+                for t in titles]
+    return tuple(out)
+
+
+#: Every unit, in SimSilo's order.
+UNITS: tuple[Unit, ...] = _units()
+#: The parts the units use, in SimSilo's catalogue order.
+PARTS: tuple[simsilo.Part, ...] = tuple(
+    p for p in simsilo.PARTS if any(p.name == n for u in UNITS for n, _ in u.asset.parts_bill))
