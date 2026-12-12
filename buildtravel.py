@@ -87,9 +87,9 @@ def emit_ram(b: EZ80Builder, world: World) -> None:
     """Scratch. The parents a route is found with are a byte a room, and so
     is the queue - which the route is then written over, since the search
     is done with it by then. None of it is overlay."""
-    for name in ("GT_R", "TR_DEST", "TR_PREV", "TR_NEXT", "TR_LEN",
+    for name in ("GT_R", "GT_DIR", "TR_DEST", "TR_PREV", "TR_NEXT", "TR_LEN",
                  "TR_IDX", "TR_SAID", "TR_CUR", "TR_T", "TR_QH", "TR_QT",
-                 "EN_LIM", "EN_ROW", "EN_FROM", "EN_LEVEL", "EN_DOWN",
+                 "EN_LIM", "EN_FROM", "EN_LEVEL", "EN_DOWN",
                  "EN_SDOWN", "EN_TAIL"):
         b.label(name)
         b.db(0)
@@ -104,8 +104,13 @@ def emit_ram(b: EZ80Builder, world: World) -> None:
 
 
 def _emit_verb(b: EZ80Builder, world: World) -> None:
-    """DO_GOTO: `GO NORTH` is `NORTH`; anything else is a place."""
+    """DO_GOTO: `GO NORTH` is `NORTH`; anything else is a place. With `TO`
+    a place is tried first and a direction word only if nothing is called
+    that, so `go to down deep stair` is the room. GT_DIR is the direction,
+    or `NOWHERE`. Nothing that goes nowhere is a turn."""
     b.label("DO_GOTO")
+    b.ld_a_n(NOWHERE)
+    b.ld_mem_label_a("GT_DIR")
     b.ld_a_mem_label("W2LEN")
     b.or_a()
     b.jp_z("GT_WHERE")
@@ -116,8 +121,45 @@ def _emit_verb(b: EZ80Builder, world: World) -> None:
     b.jr_c("GT_PLACE")
     b.cp_n(len(DIRECTIONS))
     b.jr_nc("GT_PLACE")
+    b.ld_mem_label_a("GT_DIR")
+    b.call("GT_HASTO")
+    b.jr_z("GT_PLACE")
+    b.label("GT_DIRGO")
+    b.ld_a_mem_label("GT_DIR")
     b.ld_mem_label_a("VERB")
     b.jp("DO_GO")
+
+    # GT_HASTO: zero flag when the word after the verb is TO.
+    b.label("GT_HASTO")
+    b.ld_a_mem_label("INPLEN")
+    b.ld_b_a()
+    b.ld_hl_label("INPBUF")
+    b.call("WP_SKIPSP")
+    b.call("WP_SKIPWD")
+    b.call("WP_SKIPSP")
+    b.ld_a_b()
+    b.cp_n(2)
+    b.jr_c("GTH_NO")
+    b.ld_a_hl()
+    b.call("UPPER")
+    b.cp_n(ord("T"))
+    b.ret_nz()
+    b.inc_hl()
+    b.ld_a_hl()
+    b.call("UPPER")
+    b.cp_n(ord("O"))
+    b.ret_nz()
+    b.ld_a_b()
+    b.cp_n(2)
+    b.ret_z()                        # TO ends the line
+    b.inc_hl()
+    b.ld_a_hl()
+    b.cp_n(ord(" "))
+    b.ret()
+    b.label("GTH_NO")
+    b.ld_a_n(1)
+    b.or_a()                         # not zero: no TO
+    b.ret()
 
     b.label("GT_PLACE")
     b.xor_a()
@@ -145,7 +187,7 @@ def _emit_verb(b: EZ80Builder, world: World) -> None:
     b.cp_n(NONE)
     b.jp_nz("GT_GO")
     b.call("WHO_WHERE")              # "Nobody can tell you where ... lives."
-    b.jp("TURN")
+    b.jp("NOTURN")
 
     b.label("GT_FOUND")
     b.cp_n(2)
@@ -156,6 +198,9 @@ def _emit_verb(b: EZ80Builder, world: World) -> None:
     b.jp("NOTURN")                   # a question back is not a turn
 
     b.label("GT_NOBODY")
+    b.ld_a_mem_label("GT_DIR")
+    b.cp_n(NOWHERE)
+    b.jp_nz("GT_DIRGO")              # nowhere called that: the direction
     b.call("ASKAPPEND")
     b.call("OB_RESET")
     b.ld_hl_label("GS_NOPLACE")
@@ -165,7 +210,7 @@ def _emit_verb(b: EZ80Builder, world: World) -> None:
     b.ld_hl_label("WS_NAMEQ")
     b.call("OB_STR")
     b.call("OB_PRINT")
-    b.jp("TURN")
+    b.jp("NOTURN")
 
     for label, message in (("GT_WHERE", "GS_WHERE"), ("GT_THERE", "GS_THERE"),
                            ("GT_NOWAY", "GS_NOWAY")):
@@ -173,7 +218,7 @@ def _emit_verb(b: EZ80Builder, world: World) -> None:
         b.ld_hl_label(message)
         b.call("PRWRAP")
         b.call("PRNL")
-        b.jp("TURN")
+        b.jp("NOTURN")
 
 
 def _emit_rooms(b: EZ80Builder, world: World) -> None:
@@ -404,7 +449,7 @@ def _emit_walk(b: EZ80Builder, world: World) -> None:
     b.xor_a()
     b.ld_mem_label_a("TR_IDX")
     b.ld_a_n(len(libtravel.rows(world)))
-    b.ld_mem_label_a("EN_LIM")       # every row is still worth a look
+    b.ld_mem_label_a("EN_LIM")       # nobody passed yet
 
     b.label("TR_STEP")
     b.ld_a_mem_label("TR_IDX")
@@ -449,14 +494,14 @@ def _emit_walk(b: EZ80Builder, world: World) -> None:
 
 def _emit_encounter(b: EZ80Builder, world: World) -> None:
     """EN_STEP: whom the step from TR_PREV to HERE passes, if it is on the
-    stair - the first live `ENCTAB` row above EN_LIM, which a hit lowers to
-    itself, so the journey keeps the best row any step passed. A person
-    only once known. `libtravel.sighting`. EN_SAY says it."""
+    stair and nobody has been passed yet - the first live `ENCTAB` row, a
+    person only once known. A hit zeroes EN_LIM, so the line is the first
+    sighting in time. `libtravel.sighting`. EN_SAY says it."""
     table = libtravel.rows(world)
     b.label("EN_STEP")
     b.ld_a_mem_label("EN_LIM")
     b.or_a()
-    b.ret_z()                        # the best row has been passed already
+    b.ret_z()                        # somebody has been passed already
     if not table:
         b.ret()
     else:
@@ -479,10 +524,7 @@ def _emit_encounter(b: EZ80Builder, world: World) -> None:
         b.ld_mem_label_a("EN_DOWN")
         b.call("TIMEOFDAY")
         b.ld_ix_label("ENCTAB")
-        b.xor_a()
-        b.ld_mem_label_a("EN_ROW")
-        b.ld_a_mem_label("EN_LIM")
-        b.ld_b_a()
+        b.ld_b_n(len(table))
         b.label("ENS_LP")
         b.push_bc()
         b.ld_a_ixd(6)
@@ -528,16 +570,13 @@ def _emit_encounter(b: EZ80Builder, world: World) -> None:
         b.ld_mem_label_a("EN_TAIL")
         b.ld_a_mem_label("EN_DOWN")
         b.ld_mem_label_a("EN_SDOWN")
-        b.ld_a_mem_label("EN_ROW")
-        b.ld_mem_label_a("EN_LIM")
+        b.xor_a()
+        b.ld_mem_label_a("EN_LIM")   # the first sighting in time is the one
         b.pop_bc()
         b.ret()
         b.label("ENS_NEXT")
         b.ld_de_nn(ENC_ROW)
         b.add_ix_de()
-        b.ld_a_mem_label("EN_ROW")
-        b.inc_a()
-        b.ld_mem_label_a("EN_ROW")
         b.pop_bc()
         b.dec_b()
         b.jp_nz("ENS_LP")

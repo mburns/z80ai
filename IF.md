@@ -779,8 +779,8 @@ sentence and is impossible because `where[k]` is `CARRIED` *or* a room.
 | | bytes | |
 |---|---:|---:|
 | the search program, no world | 4,842 | |
-| carrying `worlds.silo()` | 15,818 | +10,976 |
-| carrying `worlds_mystery.mystery()` | 19,563 | +14,721 |
+| carrying `worlds.silo()` | 15,904 | +11,062 |
+| carrying `worlds_mystery.mystery()` | 19,649 | +14,807 |
 
 The first delta was 4,434 for as long as this file claimed a world costs the
 oracle binary under 5 KB. Save, restore and the archive's log took it to
@@ -789,7 +789,7 @@ the buffer a save goes through — the Voice's four actions and two conditions
 another 134, and doors, testimony and the accusation the rest. Names as
 nouns and `HELP` ([below](#a-name-is-a-noun)) took it from about 6 KB to
 9,567: 1.7 KB of resolver, 0.7 KB of manual, half a kilobyte of buffers.
-`GO TO` ([below](#the-stair-costs-time-not-keystrokes)) took it to 10,976:
+`GO TO` ([below](#the-stair-costs-time-not-keystrokes)) took it to 11,062:
 the route search, the walk, the stair's table and two bytes a room of
 scratch. That is still the small half, by a factor of three and a half.
 The second is what people, topics, dialogue and the attention counter add
@@ -1329,7 +1329,7 @@ plain move still reads and writes nothing.
 
 ```
 > go to it
-On the stair you passed Lisa V. Morris, going up.
+On the stair you passed porters, going up under loads.
 IT
 IT is headquartered on Level 34 of Silo 18 and employs technician, server
 warden, cable runner, analyst, screen fitter.
@@ -1340,8 +1340,12 @@ You can see log.
 a level (`go to level 34`), a department (`go to judicial`), a ring (`go to
 level 107, the ring`), a door's mark (`go to 600a`) or a person (`go to lisa
 morris`, which is the ring their door is on), and one command walks there.
-`GO NORTH` is `NORTH`. `libtravel.py` is the reference and `buildtravel.py`
-the device.
+`GO NORTH` is `NORTH`; with `TO` a place is tried first and a direction
+only if nothing is called that, so `go to down deep stair` is a room and
+`go to down` is still `down`. Going nowhere is not a turn: a bare `go`, a
+place nobody is called, somebody with no door, "already there" and "no way
+there" cost the clock nothing, like a tie. `libtravel.py` is the reference
+and `buildtravel.py` the device.
 
 **A place is resolved the way a name is.** Every room's name goes through
 `WHO_NORM` and `WHO_MATCH` and onto `WHO_ADD`'s list exactly as a person's
@@ -1391,27 +1395,26 @@ player is standing where a walker would have been.
 | case 7 | commands | turns | instructions | card bytes |
 |---|---:|---:|---:|---:|
 | `case7.txt`, on foot | 132 | 132 | 414,486 | 0 |
-| `plan(world, travel=True)` | 21 | 132 | 484,573 | 0 |
+| `plan(world, travel=True)` | 21 | 132 | 461,220 | 0 |
 
 | one command, on case 7's 187 rooms | instructions | card bytes |
 |---|---:|---:|
 | `down`, for scale | 4,641 | 0 |
-| `go to cafeteria`, one room | 34,672 | 0 |
-| `go to level 34`, 33 rooms | 128,278 | 0 |
-| `go to level 107, the ring`, 107 rooms | 210,985 | 0 |
-| `go to level 142`, 141 rooms | 247,035 | 0 |
-| `go to level`, a tie asked back | 214,377 | 13 written |
+| `go to cafeteria`, one room | 34,674 | 0 |
+| `go to level 34`, 33 rooms | 119,203 | 0 |
+| `go to level 107, the ring`, 107 rooms | 182,219 | 0 |
+| `go to level 142`, 141 rooms | 209,633 | 0 |
+| `go to level`, a tie asked back | 214,379 | 13 written |
 
 About 80,000 of every one is finding the place - every room's name
-normalised and fitted, every ring's marks looked up - and about 1,150 a
-room is the walk: a rule pass, a tick and a look for whom the step passed.
-Travelling to Level 142 costs two fifths of walking it, and case 7's
-walkthrough by travel costs 17% more than on foot, because its six journeys
-pay the search six times. Precomputed normalised room names would take most
-of the 80,000 off for about 3 KB of image, and have not been needed. The
-thirteen bytes are the tie's line going to `SILO.ASK`. A journey reads
-nothing: the case's people carry their shift and workplace in the image.
-`CASE7.bin` went from 364,475 bytes to 366,932.
+normalised and fitted, every ring's marks looked up - and about 900 a room
+is the walk: a rule pass, a tick and, until somebody is passed, a look for
+whom the step passed. Travelling to Level 142 costs a third of walking it,
+and case 7's walkthrough by travel costs 11% more than on foot, because its
+six journeys pay the search six times. Precomputed normalised room names
+would take most of the 80,000 off for about 3 KB of image, and have not
+been needed. The thirteen bytes are the tie's line going to `SILO.ASK`. A
+journey reads nothing. `CASE7.bin` went from 364,475 bytes to 366,899.
 
 ### The stair as a place
 
@@ -1425,9 +1428,9 @@ hour and the levels each step crosses, landing to landing:
 | a shift | the half hour it comes on or goes off (`STAIR.shift_window_h`) | `Second Shift, coming on` |
 | porters | the waking day errands are run in | going the other way, under loads or empty |
 
-The highest row any step passes is the line, so a suspect seen on the way
-outranks the porters who are on the stair all day. `ENCTAB` is the table, a
-row a way of being on the stair, built from `libtravel.rows`.
+The line is the first sighting in time: the first step that passes anybody,
+and on that step the first row of the table that holds. `ENCTAB` is the
+table, a row a way of being on the stair, built from `libtravel.rows`.
 
 **A named corpus person would cost card reads, so they are not read.** The
 device could find anybody's shift, workplace and home through the card the
@@ -1438,6 +1441,17 @@ be. So the case's people carry `Name.shift` and `Name.work`, written at
 build time from the corpus, and the other ten thousand are passed as the
 shift they are on. The victim is passed by nobody.
 
+**And no case names anybody yet.** A sighting comes from the person's real
+shift, and a case's documents need not agree with it: case 7's duty list
+is drawn without being held to the shifts, and the first version of this
+told a player it passed Lisa V. Morris on the stair at 14:00 - the killer,
+whom the roster has on post all night - and an innocent the neighbour's
+note has home all night. A world names people on the stair only when it
+opts in (`World.sightings`), and `cases.SIGHTED` opts a lie shape in only
+once `_check_schedule` holds its documents to the shifts a journey can
+see. None is in it, so a case's stair has shifts and porters on it and
+nobody by name.
+
 **A sighting is a fact a case could use.** `libtravel.on_stair(world, turn,
 level)` is the same table asked the other way - who is on the stair there
 and then, known or not - which is what a clue of the shape "the killer was
@@ -1446,9 +1460,12 @@ and walking reports no sightings: a case that made one a clue would have to
 report it on foot as well, which moves `case7.txt`, so that is the case's
 change to make.
 
-`tests/test_travel_fuzz.py` holds the device to `libtravel` on random
-stairs, rings, door marks, case people and deadlines, a reply at a time:
-where a journey ends or stops, whom it passed, the tie, the refusal.
+`tests/test_travel_fuzz.py` holds the device to the model on random
+stairs, rings, door marks, case people, deadlines, shift-gated messages and
+a trap that sends the player back to the top, the whole of every reply at
+a time: where a journey ends or stops, what stopped it, whom it passed, the
+tie, the refusal. Its slow half explores small worlds round the whole day
+and checks every journey lands in a state found by walking.
 
 ## What it does not do yet
 

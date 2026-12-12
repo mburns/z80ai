@@ -4,15 +4,22 @@
 dozen journeys someone thought of. This draws the rest: stairs of random
 depth, departments and rings on random landings, door marks repeated
 across rings, case people with random shifts, workplaces and read-about
-flags, a deadline at a random turn, and random ways of naming a place -
-a level that exists or does not, `level` alone, a department whole or by
-one word, a ring, a door mark, a person whole or by surname, a direction,
-junk. Each command's reply is predicted from `libtravel` with the clock as
-the device counts it, and the device must say exactly that: where the
-journey ends or stops, whom it passed, the tie, or the refusal.
+flags, sightings on or off, and rules that make a journey stop - a
+deadline, a flag set on entering a landing, a print on one landing only
+during one shift, and a trap that sends the player back to the top once
+that flag is set. Places are named every way: a level that exists or does
+not, `level` alone, a department whole or by one word, a ring, a door mark,
+a person whole or by surname, a direction with and without `TO`, junk.
+
+Each command's whole reply is predicted from the model - `libtravel` for a
+journey, `World._settle` for every rule pass and what it printed, in order
+- with the clock as the device counts it, and the device must print exactly
+that. The slow half also explores small worlds round the whole day
+(`explore(cycle=True)`) and checks that every journey from a sample of the
+states it found lands in one it found.
 
 Seeded, so a failure is a seed and a command to replay. The quick run is
-in the normal suite; the long one is `-m slow`.
+in the normal suite; the long one is `-m slow`. Review of #148.
 """
 
 from __future__ import annotations
@@ -26,19 +33,19 @@ import buildtravel
 import libtravel
 import libworld
 from libhost import AgonHost
-from libworld import Door, Name, Room, Rule, Thing, World
+from libworld import CARRIED, Door, Name, Room, Rule, Thing, World, _State
 
 DEPARTMENTS = ["Judicial", "IT", "Cafeteria", "Sheriff's Office", "Hydroponics",
                "Supply"]
 MARKS = ["1000A", "600A", "630B", "100C", "700B"]
 FIRST = ["Lisa", "Dana", "Edward", "Kevin", "Ann"]
 LAST = ["Morris", "Ortiz", "Butler", "Lee", "Smith"]
-F_READ = 0
-BELL = "The bell goes."
+F_READ, F_ENTERED = 0, 1
+BELL, SIREN = "The bell goes.", "A siren sounds."
 
 
-def world(r: random.Random) -> World:
-    depth = r.randint(6, 30)
+def world(r: random.Random, depth: int | None = None) -> World:
+    depth = depth or r.randint(6, 30)
     rooms = [Room(f"Level {n}", f"Landing {n}.") for n in range(1, depth + 1)]
     for n in range(depth - 1):
         rooms[n].exits["DOWN"] = n + 1
@@ -71,12 +78,24 @@ def world(r: random.Random) -> World:
                           flags=r.choice([(), (F_READ,)]),
                           shift=r.choice([None, 0, 1, 2, 0, 1, 2]),
                           work=r.choice([None, *work, *work])))
+
+    def landing() -> int:
+        return r.randrange(1, depth)
+
     w = World(rooms=rooms, things=[Thing("notice", "A notice.", 0)], doors=doors,
-              names=names, messages=[BELL],
+              names=names, messages=[BELL, SIREN], sightings=r.random() < .7,
               rules=[Rule(when=[(libworld.C_HAVE, 0)],
                           then=[(libworld.A_SET, F_READ, 0)]),
                      Rule(when=[(libworld.C_TURN, r.randint(2, 90))],
-                          then=[(libworld.A_PRINT, 0, 0)])])
+                          then=[(libworld.A_PRINT, 0, 0)]),
+                     Rule(when=[(libworld.C_AT, landing())],
+                          then=[(libworld.A_SET, F_ENTERED, 0)]),
+                     Rule(when=[(libworld.C_SHIFT, r.randrange(3)),
+                                (libworld.C_AT, landing())],
+                          then=[(libworld.A_PRINT, 1, 0)]),
+                     Rule(when=[(libworld.C_AT, landing()),
+                                (libworld.C_FLAG, F_ENTERED)],
+                          then=[(libworld.A_GOTO, 0, 0)])])
     w.check()
     return w
 
@@ -93,43 +112,89 @@ def phrase(r: random.Random, w: World) -> str:
     if titles:
         title = r.choice(titles).split()
         choices += [" ".join(title), title[-1], f"{title[0]} {title[-1]}"]
-    return "go " + r.choice(["to ", "to the ", ""]) + r.choice(choices)
+    return "go " + r.choice(["to ", "to the ", "", ""]) + r.choice(choices)
 
 
-def predict(w: World, state: libworld._State, command: str,
-            clock: int) -> tuple[str | None, libworld._State, int]:
-    """(what the device says, the state after, the clock after)."""
+# --- the whole reply, from the model -----------------------------------------------
+
+
+def describe(w: World, state: _State, room: int) -> list[str]:
+    """`DESCRIBE`: the name, the description, what is lying there."""
+    return [w.rooms[room].name, w.rooms[room].description,
+            *(f"You can see {t.name}." for i, t in enumerate(w.things)
+              if state.where[i] == room)]
+
+
+def spoken(w: World, state: _State, said: list[tuple[int, int]]) -> list[str]:
+    """What a rule pass printed, in order: a message, or a room `A_GOTO`
+    moved the player to, described."""
+    return [w.messages[arg] if op == libworld.A_PRINT else
+            " ".join(describe(w, state, arg)) for op, arg in said]
+
+
+def settle(w: World, pre: _State) -> tuple[_State, list[tuple[int, int]]]:
+    """One turn's rule pass, as `World.step` runs it, and what it said."""
+    said: list[tuple[int, int]] = []
+    return w._settle(pre, w._heat_cap(), set(), w._clock(), said), said
+
+
+def walk(w: World, state: _State, direction: str) -> tuple[list[str], _State]:
+    target = w.rooms[state.here].exits.get(direction.upper())
+    if target is None:
+        post, said = settle(w, state)
+        return ["You cannot go that way.", *spoken(w, post, said)], post
+    pre = state._replace(here=target)
+    post, said = settle(w, pre)
+    return [*describe(w, pre, target), *spoken(w, post, said)], post
+
+
+def predict(w: World, state: _State, command: str,
+            clock: int) -> tuple[list[str], _State, int]:
+    """(what the device prints, the state after, the clock after)."""
+    if command == "look":
+        post, said = settle(w, state)
+        return [*describe(w, state, state.here), *spoken(w, post, said)], post, clock + 1
+    if command == "take notice":
+        post, said = settle(w, state._replace(
+            where=libworld._set(state.where, 0, CARRIED)))
+        return ["Taken.", *spoken(w, post, said)], post, clock + 1
     words = [x.upper() for x in command.split()[1:] if x.upper() not in
              libworld.NOISE_WORDS]
+    direction = None
     if words and (words[0] in libworld.DIRECTIONS or words[0] in libworld.ALIASES):
-        after = w.step(state, command)
-        if after is None:
-            return "You cannot go that way.", w.step(state, "look"), clock + 1
-        return w.rooms[after.here].name, after, clock + 1
+        direction = libworld.ALIASES.get(words[0], words[0])
+        if not libtravel.has_to(command):
+            text, post = walk(w, state, direction)
+            return text, post, clock + 1
     typed = libworld.phrase_of(command, 0)
+    if not words:
+        return [buildtravel.MESSAGES["GS_WHERE"]], state, clock
     place = libtravel.destination(w, typed, state.here, state.flags)
-    look = w.step(state, "look")
-    assert look is not None
+    if place.fits == 0 and direction is not None:
+        text, post = walk(w, state, direction)
+        return text, post, clock + 1
     if place.fits == 0:
-        return f"You do not know anywhere or anybody called '{typed}'.", look, clock + 1
+        return [f"You do not know anywhere or anybody called '{typed}'."], state, clock
     if place.fits > 1:
-        return libworld.tie_question(
+        return [libworld.tie_question(
             typed, [p.title for p in place.found], place.fits,
-            place=place.kind != libtravel.NAME), state, clock
+            place=place.kind != libtravel.NAME)], state, clock
     there = place.found[0].room
     if there is None:
-        return f"Nobody can tell you where {place.found[0].title} lives.", look, clock + 1
+        return [f"Nobody can tell you where {place.found[0].title} lives."], state, clock
     if there == state.here:
-        return buildtravel.MESSAGES["GS_THERE"], look, clock + 1
+        return [buildtravel.MESSAGES["GS_THERE"]], state, clock
     path = libtravel.route(w, state.here, there)
     if path is None:
-        return buildtravel.MESSAGES["GS_NOWAY"], look, clock + 1
+        return [buildtravel.MESSAGES["GS_NOWAY"]], state, clock
     trip = libtravel.journey(w, state, path, clock=clock)
-    end = w.rooms[trip.state.here].name
+    text = spoken(w, trip.state, trip.said)
     if trip.stopped:
-        return f"{BELL} {end}", trip.state, clock + len(trip.path)
-    line = f"{trip.encounter.line} " if trip.encounter else ""
-    return f"{line}{end}", trip.state, clock + len(path)
+        if not any(op == libworld.A_GOTO for op, _ in trip.said):
+            text += describe(w, trip.state, trip.state.here)
+        return text, trip.state, clock + len(trip.path)
+    line = [trip.encounter.line] if trip.encounter else []
+    return [*line, *describe(w, trip.state, there), *text], trip.state, clock + len(path)
 
 
 def mismatches(seed: int, commands: int) -> list[tuple[str, str, str]]:
@@ -138,26 +203,21 @@ def mismatches(seed: int, commands: int) -> list[tuple[str, str, str]]:
     state = w.start_state()
     clock = 1                             # the opening pass has ticked once
     typed: list[str] = []
-    predicted: list[str | None] = []
+    predicted: list[str] = []
     for _ in range(commands):
         roll = r.random()
-        command = ("take notice" if roll < .05 else
-                   "look" if roll < .25 else phrase(r, w))
-        typed.append(command)
-        if command in ("look", "take notice"):
-            after = w.step(state, command)
-            predicted.append(None)
-            state, clock = (after if after is not None else w.step(state, "look")), clock + 1
-            continue
+        command = ("take notice" if roll < .05 and state.where[0] == state.here
+                   else "look" if roll < .25 else phrase(r, w))
         want, state, clock = predict(w, state, command, clock)
-        predicted.append(want)
+        typed.append(command)
+        predicted.append(" ".join(" ".join(want).split()))
     host = AgonHost(stdin=[*typed, "quit"], files={})
-    out = host.run(buildif.build(w).build(), max_cycles=400_000_000)
-    screens = out.split("\r\n> ")[1:]
+    out = host.run(buildif.build(w).build(), max_cycles=1_000_000_000)
+    screens = out.split("\r\n> ")[1:len(typed) + 1]   # not quit's
     bad = []
-    for command, want, shown in zip(typed, predicted, screens, strict=False):
+    for command, want, shown in zip(typed, predicted, screens, strict=True):
         got = " ".join(shown.split("\r\n", 1)[1].split())
-        if want is not None and not got.startswith(" ".join(want.split())):
+        if got != want:
             bad.append((command, want, got))
     return bad
 
@@ -171,3 +231,24 @@ def test_the_device_travels_as_the_reference_does(seed):
 @pytest.mark.parametrize("seed", range(20, 80))
 def test_the_device_travels_as_the_reference_does_at_length(seed):
     assert mismatches(seed, commands=80) == []
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", range(4))
+def test_every_journey_lands_in_a_state_explored_round_the_day(seed):
+    """`explore(cycle=True)` on a small stair - exact, the clock round the
+    whole day past the deadline - and from a sample of what it found, every
+    `go to` lands in a state it found by walking."""
+    r = random.Random(seed)
+    w = world(r, depth=6)
+    search = w.explore(cycle=True, max_states=2_000_000)
+    assert search.cut_at is None
+    known = set(search.states)
+    journeys = 0
+    for state in r.sample(search.states, min(300, len(search.states))):
+        for room in w.rooms:
+            after = w.step(state, f"go to {room.name}")
+            if after is not None:
+                journeys += 1
+                assert after in known, (seed, room.name)
+    assert journeys > 300

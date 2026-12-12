@@ -2,7 +2,7 @@
 Travel by destination, and whom you pass on the stair.
 
     > go to it
-    On the stair you passed Lisa V. Morris, going up.
+    On the stair you passed porters, going up under loads.
     IT
 
 `tests/transcripts/case7.txt` wins in 132 commands and 106 of them are
@@ -51,8 +51,9 @@ falls mid-journey fires at the turn it would have on foot.
 
 On arrival a journey reports at most one line about whom the player
 passed. Nothing is stored for it and nothing is read: it is `libpresence`
-over the hour and the levels crossed, step by step, and the highest of
-these that holds on any step wins:
+over the hour and the levels crossed, step by step. The line is the first
+sighting in time: the first step on which anybody is passed, and on that
+step the first of these that holds:
 
     a person the case names   their shift changes their place - home to work
                               as it comes on, work to the Cafeteria as it
@@ -61,7 +62,13 @@ these that holds on any step wins:
                               between them while it does. Named only once
                               known (`World.knows`), so the stair never
                               introduces somebody the player has not read
-                              about.
+                              about - and only in a world that opts in
+                              (`World.sightings`), because the sighting
+                              comes from the person's real shift and a
+                              case's documents may say otherwise. A case
+                              opts in only for a lie shape whose claims
+                              `cases._check_schedule` held to that shift;
+                              none does yet.
     a shift                   the half hour a shift comes on or goes off
                               (`simsilo.STAIR.shift_window_h`)
     porters                   the waking day errands are run in
@@ -297,9 +304,9 @@ class Encounter:
 
 
 def rows(world: World) -> list[Row]:
-    """Every way anybody is on the stair, people the case names first, in
-    the order the device scans them: the earliest row any step of a
-    journey passes is its line."""
+    """Every way anybody is on the stair, people the case names first if
+    the world opts in to sightings, in the order the device scans them: on
+    the first step that passes anybody, the earliest live row is the line."""
     top = max((stair_level(world, r) for r in range(len(world.rooms))),
               default=0)
     if not top:
@@ -309,6 +316,8 @@ def rows(world: World) -> list[Row]:
                       if room.name == libpresence.CAFETERIA_TITLE), 0)
     out: list[Row] = []
     for index, name in enumerate(world.names):
+        if not world.sightings:
+            break
         if name.shift is None or name.door is None or name.work is None:
             continue
         home = room_level(world, world.doors[name.door].room)
@@ -380,6 +389,9 @@ class Journey(NamedTuple):
     encounter: Encounter | None
     #: Whether something happened on the way and the journey stopped there.
     stopped: bool
+    #: What the last rule pass printed or did to `HERE`, as `(op, arg)` in
+    #: order: the stopping step's, or the arrival's.
+    said: list[tuple[int, int]]
 
 
 def journey(world: World, state: _State, path: list[int],
@@ -389,41 +401,55 @@ def journey(world: World, state: _State, path: list[int],
     the player. `clock` is the turn the first step's pass reads, as the
     device counts it; by default the model's, which is exact until the
     clock passes the latest deadline and is clamped there.
+
+    The line is the first sighting in time: once a step passes anybody,
+    later steps are not looked at.
     """
     cap, clocked = world._heat_cap(), world._clock()
     table = rows(world)
     turn = state.turn + 1 if clock is None else clock
-    # The line is the best row any step passes, not the first step's: a
-    # suspect on the stair outranks the porters who are on it all day.
-    limit = len(table)
     seen: Encounter | None = None
+    said: list[tuple[int, int]] = []
     for step, room in enumerate(path):
         before = state.here
         state = state._replace(here=room)
-        found = sighting(world, table[:limit], before, room, turn, state.flags)
-        if found is not None:
-            limit, seen = found
-        printed: set[int] = set()
-        moved: list[int] = []
-        state = world._settle(state, cap, printed, clocked, moved)
+        if seen is None:
+            found = sighting(world, table, before, room, turn, state.flags)
+            seen = None if found is None else found[1]
+        said = []
+        state = world._settle(state, cap, set(), clocked, said)
         turn += 1
-        if step < len(path) - 1 and (printed or moved):
-            return Journey(state, path[:step + 1], None, True)
-    return Journey(state, path, seen, False)
+        if step < len(path) - 1 and said:
+            return Journey(state, path[:step + 1], None, True, said)
+    return Journey(state, path, seen, False, said)
+
+
+def has_to(command: str) -> bool:
+    """Whether the word after the verb is `TO` - `GT_HASTO` on the device.
+    With it, a place is tried before a direction: `go to down deep stair`."""
+    words = [w for w in command.split(" ") if w]
+    return len(words) > 1 and words[1].upper() == "TO"
 
 
 def go(world: World, state: _State, command: str,
        moves: dict[str, _State]) -> _State | None:
     """`go <direction>` and `go to <place>` as `World.step` takes them: the
     state after, or None where the device would not travel - a tie, a
-    place nobody can name, no route, or already there."""
+    place nobody can name, no route, or already there, none of which is
+    a turn. `go down` is `down`; `go to down deep stair` is the place if
+    there is one, and `down` only if nothing is called that."""
     if state.at_terminal:
         return None
     words = [w.upper() for w in command.split(" ") if w][1:]
     rest = [w for w in words if w not in NOISE_WORDS]
+    direction = None
     if rest and (rest[0] in DIRECTIONS or rest[0] in libworld.ALIASES):
-        return moves.get(libworld.ALIASES.get(rest[0], rest[0]).lower())
+        direction = libworld.ALIASES.get(rest[0], rest[0]).lower()
+        if not has_to(command):
+            return moves.get(direction)
     place = destination(world, phrase_of(command, 0), state.here, state.flags)
+    if place.fits == 0 and direction is not None:
+        return moves.get(direction)
     if place.fits != 1 or place.found[0].room is None:
         return None
     path = route(world, state.here, place.found[0].room)

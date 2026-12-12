@@ -126,6 +126,17 @@ PLACES: dict[str, str] = {NOTICE: "Cafeteria", FILE: "Judicial",
 ON_DUTY, AT_HOME = "duty list", "home"
 SHAPES = (AT_HOME, ON_DUTY)
 
+#: The shapes whose worlds may name a suspect passed on the stair
+#: (`World.sightings`). A sighting comes from the suspect's real shift, so
+#: a shape opts in only when every document's claim has been held to that
+#: shift by `_check_schedule` - otherwise the stair can put the killer on
+#: the stair at 14:00 while the duty list has them on post all night, and
+#: an innocent's note says home when the stair says otherwise. The duty-
+#: list shape draws its roster and notes without that check, and the home
+#: shape's claims cover only the hour of death, not the hours a journey
+#: sees; so none opts in yet.
+SIGHTED: frozenset[str] = frozenset()
+
 #: The hour the gate log puts the killer on the stair, which is the hour of
 #: death the presence shape holds every alibi against.
 HOUR_OF_DEATH = 3
@@ -646,6 +657,7 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
                                 then=[(libworld.A_SET, flag, 0)]))
 
     world.names = _names(world, case, emitted, found)
+    world.sightings = case.shape in SIGHTED
     world.culprit = case.killer
     world.win_text = (f"There is a long silence at the door of {case.killer}. "
                       f"Then: '{GIVEAWAY[case.breaker]}' The deputy is "

@@ -69,7 +69,7 @@ def stair_world(deadline: int | None = None) -> World:
                Name("Lisa V. Morris", door=0, flags=(F_READ,), shift=1,
                     work=HYDRO),
                Name("Holston Becker")],
-        rules=rules, messages=messages, start=level(1))
+        rules=rules, messages=messages, start=level(1), sightings=True)
 
 
 def play(world: World, *commands: str) -> tuple[str, AgonHost]:
@@ -138,21 +138,26 @@ def test_a_journey_reaches_the_state_the_walk_does_turn_for_turn():
         assert travelled == walk(world, start, there)
 
 
-def test_every_journey_lands_in_a_state_explore_already_has():
+@pytest.mark.parametrize("shift", [False, True])
+def test_every_journey_lands_in_a_state_explore_already_has(shift):
     """`explore` does not enumerate `GO TO`, and needs not: from every
-    state it reaches, every journey lands in one it reached by walking."""
+    state it reaches, every journey lands in one it reached by walking.
+    With a `C_SHIFT` rule too, explored round the whole day."""
+    rules = [Rule(when=[(libworld.C_HAVE, 0)], then=[(libworld.A_SET, 0, 0)]),
+             Rule(when=[(libworld.C_TURN, 6)], then=[(libworld.A_PRINT, 0, 0)])]
+    if shift:
+        rules.append(Rule(when=[(libworld.C_SHIFT, 1), (libworld.C_AT, 1)],
+                          then=[(libworld.A_PRINT, 1, 0)], once=False))
     world = World(rooms=[Room("Level 1", "a", {"DOWN": 1, "EAST": 3}),
                          Room("Level 2", "b", {"UP": 0, "DOWN": 2}),
                          Room("Level 3", "c", {"UP": 1}),
                          Room("Judicial", "d", {"WEST": 0})],
                   things=[Thing("file", "A file.", 2)],
-                  messages=["Late."],
-                  rules=[Rule(when=[(libworld.C_HAVE, 0)],
-                              then=[(libworld.A_SET, 0, 0)]),
-                         Rule(when=[(libworld.C_TURN, 6)],
-                              then=[(libworld.A_PRINT, 0, 0)])],
+                  messages=["Late.", "Second Shift is on the stair."],
+                  rules=rules,
                   goal=[(libworld.C_FLAG, 0), (libworld.C_AT, 3)])
-    search = world.explore()
+    search = world.explore(cycle=shift)
+    assert search.cut_at is None
     known = set(search.states)
     journeys = 0
     for state in search.states:
@@ -245,6 +250,44 @@ def test_go_alone_and_already_there():
     assert said(screen(out, "go to level 1"), "You are already there.")
 
 
+@pytest.mark.parametrize("refusal", ["go", "go to the", "go to level 1",
+                                     "go to zz qq", "go to holston becker",
+                                     "go to level 41"])
+def test_going_nowhere_is_not_a_turn(refusal):
+    """A deadline at turn 2: one look rings it, a refusal and a look do not."""
+    out, _ = play(stair_world(deadline=2), refusal, "look")
+    assert "The bell" not in out
+    rung, _ = play(stair_world(deadline=2), "look", "look")
+    assert "The bell" in rung
+    world = stair_world(deadline=2)
+    assert world.step(world.start_state(), refusal) is None
+
+
+def test_no_way_there_is_not_a_turn():
+    world = stair_world(deadline=2)
+    world.rooms.append(Room("Level 41", "Sealed off."))
+    out, _ = play(world, "go to level 41", "look")
+    assert said(screen(out, "go to level 41"), "There is no way there from here.")
+    assert "The bell" not in out
+
+
+def test_a_place_named_with_a_direction_word_is_the_place_after_to():
+    """`go to down deep stair` is the room; `go down deep stair` is `down`;
+    `go to down` with nothing called that is `down` too."""
+    world = stair_world()
+    world.rooms[level(3)].exits["EAST"] = len(world.rooms)
+    world.rooms.append(Room("Down Deep Stair", "The old stair.",
+                            {"WEST": level(3)}))
+    out, _ = play(world, "go to down deep stair", "go down deep stair")
+    assert said(screen(out, "go to down deep stair"), "Down Deep Stair The old stair.")
+    assert said(screen(out, "go down deep stair"), "You cannot go that way.")
+    plain, _ = play(stair_world(), "go to down")
+    assert said(screen(plain, "go to down"), "Level 2 Landing 2.")
+    start = world.start_state()
+    assert world.step(start, "go to down deep stair").here == len(world.rooms) - 1
+    assert world.step(start, "go down deep stair").here == level(2)
+
+
 # --- whom you pass ------------------------------------------------------------------
 
 
@@ -266,27 +309,43 @@ def test_porters_are_on_the_stair_all_day_going_the_other_way():
                 "On the stair you passed porters, coming down empty.")
 
 
-def test_a_named_suspect_on_their_way_to_work_outranks_the_porters():
+def test_a_named_suspect_on_their_way_to_work_is_passed_in_a_world_that_opts_in():
     """Ortiz works Second Shift in Judicial (level 2) and lives on 38: at
     14:00 - the clock's turn 32 - she climbs 36 levels, which SimSilo makes
-    three turns. A player going down from Level 1 at 13:45 passes porters
-    first and her a few landings on, and is told about her."""
-    world = stair_world()
-    out, _ = play(world, *["look"] * 30, "go to level 40")
+    three turns. Within one step she outranks the shift and the porters."""
+    out, _ = play(stair_world(), *["look"] * 31, "go to level 40")
     assert said(screen(out, "go to level 40"),
                 "On the stair you passed Dana P. Ortiz, going up.")
 
 
+def test_the_line_is_the_first_sighting_in_time():
+    """Setting off at 13:45 the first landing passes porters, and Ortiz a
+    landing later is not what the player is told."""
+    out, _ = play(stair_world(), *["look"] * 30, "go to level 40")
+    assert said(screen(out, "go to level 40"),
+                "On the stair you passed porters, going up under loads.")
+
+
+def test_a_world_that_does_not_opt_in_names_nobody_on_the_stair():
+    world = stair_world()
+    world.sightings = False
+    out, _ = play(world, *["look"] * 31, "go to level 40")
+    assert said(screen(out, "go to level 40"),
+                "On the stair you passed Second Shift, coming on.")
+    assert all(row.name is None for row in libtravel.rows(world))
+
+
 def test_a_suspect_not_yet_read_about_is_not_named():
     """Morris climbs from 38 to Hydroponics on 30 at 14:00, one turn by
-    SimSilo; a player stepping onto Level 31 then passes her - and is told
+    SimSilo; a player stepping onto Level 30 then passes her - and is told
     so only once the notice naming her has been read."""
     world = stair_world()
     world.names = [world.names[1]]
-    unread, _ = play(world, "look", "go to level 29", "look", "go to level 40")
+    walk_there = ["go to level 29", "look", "look", "go to level 40"]
+    unread, _ = play(world, "look", *walk_there)
     assert said(screen(unread, "go to level 40"),
                 "On the stair you passed Second Shift, coming on.")
-    read, _ = play(world, "take notice", "go to level 29", "look", "go to level 40")
+    read, _ = play(world, "take notice", *walk_there)
     assert said(screen(read, "go to level 40"),
                 "On the stair you passed Lisa V. Morris, going up.")
 
@@ -294,14 +353,14 @@ def test_a_suspect_not_yet_read_about_is_not_named():
 def test_the_reference_says_who_was_passed_the_way_the_device_does():
     world = stair_world()
     state = world.start_state()
-    for _ in range(30):
-        state = world.step(state, "look")
     path = libtravel.route(world, state.here, level(40))
     assert path is not None
-    trip = libtravel.journey(world, state, path, clock=31)
+    trip = libtravel.journey(world, state, path, clock=32)
     assert trip.encounter is not None
     assert trip.encounter.line == "On the stair you passed Dana P. Ortiz, going up."
-    assert trip.encounter.name == 0 and trip.encounter.turn in (32, 33, 34)
+    assert trip.encounter.name == 0 and trip.encounter.turn == 32
+    early = libtravel.journey(world, state, path, clock=31)
+    assert early.encounter is not None and early.encounter.title == "porters"
 
 
 def test_on_stair_is_the_clue_a_case_could_use():
@@ -347,3 +406,28 @@ def test_case_seven_wins_by_travel_in_the_same_turns():
     out, host = play(world, *travelling)
     assert said(out, world.win_text)
     assert host.io_bytes == 0
+    # The roster puts Morris on post all night; the stair must not put her
+    # on it at 14:00 (review of #148). Shifts and porters only.
+    passed = [line for line in out.splitlines() if libtravel.PASSED in line]
+    assert passed
+    assert not any(name.title in line for line in passed for name in world.names)
+
+
+@pytest.mark.slow
+def test_no_case_in_seeds_0_to_50_names_anybody_on_the_stair():
+    """No lie shape opts in to sightings yet (`cases.SIGHTED`), so no
+    case's stair table has a person in it, and the device emits none."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "data" / "silo"))
+    import cases
+    if not cases.DB_PATH.exists():
+        pytest.skip("no data/silo.db")
+    built = 0
+    for seed in range(51):
+        try:
+            world = cases.world_for_seed(seed)
+        except cases.Unfair:
+            continue
+        built += 1
+        assert not world.sightings, seed
+        assert all(row.name is None for row in libtravel.rows(world)), seed
+    assert built > 40

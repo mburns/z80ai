@@ -544,6 +544,11 @@ class World:
     #: Corpus people the world can be told about by name (see `Name`). Not
     #: in `stamp`: a name is image, and adding one moves no overlay byte.
     names: list[Name] = field(default_factory=list)
+    #: Whether a journey may say it passed one of `names` on the stair. Off
+    #: unless the case opts in: a sighting comes from the person's real
+    #: shift, and a case whose documents were not checked against that
+    #: shift could have the stair contradict them (`libtravel`).
+    sightings: bool = False
 
     def knows(self, name: Name, here: int, flags: tuple[int, ...]) -> bool:
         """Whether one word of `name` is enough: met, or read about."""
@@ -1581,7 +1586,7 @@ class World:
 
     def _settle(self, state: _State, cap: int,
                 printed: set[int], clock_cap: _Clock | None = None,
-                moved: list[int] | None = None) -> _State:
+                said: list[tuple[int, int]] | None = None) -> _State:
         """One pass of the rule table, which is what a turn actually costs.
 
         The clock reads as the number of commands already taken: the opening
@@ -1592,9 +1597,10 @@ class World:
         this returns, and a tick after the pass would have the goal seeing
         one turn more than the rules did. `test_clock.py` holds the two to it.
 
-        `moved` collects the room of every `A_GOTO` that fires, which a
-        journey stops on (`libtravel`): a rule that moves the player has
-        said something, even to the room they were already in.
+        `said` collects every `A_PRINT` and `A_GOTO` that fires, as
+        `(op, arg)` in the order the device prints them - which a journey
+        stops on (`libtravel`): a rule that moves the player has said
+        something, even to the room they were already in.
         """
         clock = clock_cap or _Clock()
         state = state._replace(turn=clock.tick(state.turn))
@@ -1604,8 +1610,8 @@ class World:
             if not all(self._holds_in(state, op, arg) for op, arg in rule.when):
                 continue
             for op, arg, arg2 in rule.then:
-                if op == A_GOTO and moved is not None:
-                    moved.append(arg)
+                if op in (A_PRINT, A_GOTO) and said is not None:
+                    said.append((op, arg))
                 state = self._apply(state, op, arg, arg2, cap, printed)
             state = state._replace(fired=_set(state.fired, number, 1))
         return state
