@@ -1784,15 +1784,23 @@ in the overlay records that it has, so a restore does not teach it twice.
 **It names no one.** A shift is a role; the narrator may say who is about,
 by shift, and never introduces a person - the sightings rule of #148. It is
 a print like any other, so a `GO TO` journey stops on the landing where the
-bell rang (with a real clock; `libtravel.go`, which has none, does not).
+bell rang. `libtravel.go`, the model's `GO TO`, stops there too, by the model's
+own clock - exact until the clock passes the world's last deadline, which every
+generated case has - so the planner's `go to` walkthrough finishes the journey
+on foot, as a player would.
 
-**It is opt-in** (`World.bells`, `cases.BELLED`, as `sightings` is). A
-changeover falls every 32 turns, and `case7.txt`'s walkthrough is 132 turns
-long: four fall inside it, at clocks 32, 64, 96 and 128. A bell on by default
-would add four lines to a transcript pinned byte for byte, so no case turns it
-on, and doing so is a decision to regenerate that transcript. For the same
-reason the Cafeteria notice does not state meal hours yet: that is a change to
-the document text `case7.txt` prints.
+**It is opt-in** (`World.bells`, `cases.BELLED`, as `sightings` is), and every
+generated case opts in. A changeover falls every 32 turns, and `case7.txt`'s
+walkthrough is 132 turns long: four fall inside it, at clocks 32, 64, 96 and
+128, and the transcript was regenerated with them. The Cafeteria notice does
+not state meal hours yet: that is a change to the document text `case7.txt`
+prints.
+
+**`WAIT UNTIL <name> IS HOME` works at that person's door and nowhere else.**
+Away from it the reply is `You would have to wait at their door.`, no turn,
+and the same for everybody, so it cannot be used to read a shift before the
+rota is read. At the door it is the check `ASK` makes there, errands included
+where the card has them, so it equals knocking every turn.
 
 `TIME` and `WAIT` cost 1,430 bytes of binary on the 44-room test stair, the
 bell 522 more and one byte of overlay. `TIME` is about 3,200 instructions, a

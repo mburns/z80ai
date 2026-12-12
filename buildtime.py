@@ -14,11 +14,16 @@ prints or moves the player, or the bell. The target is tested after every
 tick, and for an hour or a person before the first, so that waiting for
 what is already so is not a turn.
 
-A person at home is the rota's answer. `AWAYTAB` is a byte an hour with a
-bit a shift - on duty, or off it and at the Cafeteria - and `NAMESHIFT` a
-byte a `World.names` row; the name is resolved by the machinery `GO TO`
-uses (`WHO_SEEK`), and `IS HOME` is trimmed off the line first. Nothing is
-read off the card.
+A person at home is the answer to a knock at their door, and only there:
+`NAMEROOM` says which ring a name's door is on, and anywhere else the reply
+is `AT_DOOR`, the same for everybody. With a card, `away_label` is the
+check `ASK` makes (`PR_AWAY`, errands included), called with the person's
+document in `TS_WHO` - so the wait equals knocking every turn. With none,
+`AWAYTAB` is a byte an hour with a bit a shift - on duty, or off it and at
+the Cafeteria - and `NAMEHOME` a byte a `World.names` row, the shifts of
+the household behind the door (`libtime.household_mask`). The name is
+resolved by the machinery `GO TO` uses (`WHO_SEEK`), and `IS HOME` is
+trimmed off the line first.
 
 The bell reads only the clock, `HERE` and the image: `BELLKIND` is a byte
 a room, `LESSON` the one overlay byte. It is said through `OB_*` like the
@@ -42,6 +47,7 @@ MESSAGES: dict[str, str] = {
     "BT_ALREADY": "It is already ",
     "BT_DOT": ".",
     "BT_ATHOME": " is already home.",
+    "BT_ATDOOR": libtime.AT_DOOR,
     "BT_PASSES": libtime.PASSES,
     "BT_WHEN": libtime.WHEN,
     "BT_CANTSAY": "You cannot tell when ",
@@ -54,17 +60,19 @@ MESSAGES: dict[str, str] = {
 WORDS = [(word, 1) for word in libtime.CHANGEOVER_WORDS]
 
 
-def emit_routines(b: EZ80Builder, world: World) -> None:
-    """Everything above. `buildif.emit_world_routines` calls this."""
+def emit_routines(b: EZ80Builder, world: World,
+                  away_label: str | None = None) -> None:
+    """Everything above. `buildif.emit_world_routines` calls this.
+    `away_label` is the card's household check, where there is one."""
     _emit_time(b)
     _emit_wait(b, world)
-    _emit_target(b, world)
+    _emit_target(b, world, away_label)
     if world.bells:
         _emit_bell(b)
 
 
 def emit_tables(b: EZ80Builder, world: World) -> None:
-    """`NEXTHOUR`, `AWAYTAB`, `NAMESHIFT` and, with bells, `BELLKIND` and
+    """`NEXTHOUR`, `AWAYTAB`, `NAMEHOME`, `NAMEROOM` and, with bells, `BELLKIND` and
     the cues."""
     b.label("BT_WORDS")
     for word, ident in WORDS:
@@ -78,9 +86,12 @@ def emit_tables(b: EZ80Builder, world: World) -> None:
     b.label("AWAYTAB")
     for hour in range(24):
         b.db(libpresence.away_mask(hour) & ~libpresence.ERRANDS)
-    b.label("NAMESHIFT")
+    b.label("NAMEHOME")
+    for index in range(len(world.names)):
+        b.db(libtime.household_mask(world, index))
+    b.label("NAMEROOM")
     for name in world.names:
-        b.db(NONE if name.shift is None else name.shift)
+        b.db(NONE if name.door is None else world.doors[name.door].room)
     for label, text in MESSAGES.items():
         b.label(label)
         b.ascii(text)
@@ -311,7 +322,8 @@ def _emit_wait(b: EZ80Builder, world: World) -> None:
     b.jp("NOTURN")
 
 
-def _emit_target(b: EZ80Builder, world: World) -> None:
+def _emit_target(b: EZ80Builder, world: World,
+                 away_label: str | None) -> None:
     """BW_MET: carry set when the target is met at the clock now. BW_NAME:
     a person at home, resolved."""
     b.label("BW_MET")
@@ -338,24 +350,29 @@ def _emit_target(b: EZ80Builder, world: World) -> None:
     b.scf()
     b.ret()
     b.label("BM_HOME")
-    b.ld_a_mem_label("BT_SHIFT")
-    b.cp_n(NONE)
-    b.jr_nz("BM_SHIFT")
-    b.scf()                          # on no shift: always at home
-    b.ret()
-    b.label("BM_SHIFT")
-    b.ld_b_a()
-    b.inc_b()
+    b.dec_a()
+    b.jr_z("BM_ROTA")
+    if away_label is not None:
+        b.call(away_label)           # carry: everybody behind the door is out
+        b.jp_c("BM_NO")
+        b.scf()
+        b.ret()
+    # The household's shifts, as bits - bit 7 for a member with none - all
+    # in the hour's away mask: out. A bit 7 is never in it, so that member
+    # is always home.
+    b.label("BM_ROTA")
     b.ld_a_mem_label("TD_HOUR")
     b.ld_hl_nn(0)
     b.ld_l_a()
     b.ld_de_label("AWAYTAB")
     b.add_hl_de()
     b.ld_a_hl()
-    b.label("BM_ROT")
-    b.rrca()
-    b.djnz("BM_ROT")                 # carry: the bit of this shift
-    b.jr_c("BM_NO")
+    b.ld_c_a()
+    b.ld_a_mem_label("BT_SHIFT")
+    b.and_c()
+    b.ld_hl_label("BT_SHIFT")
+    b.cp_hl()
+    b.jp_z("BM_NO")
     b.scf()
     b.ret()
 
@@ -379,12 +396,31 @@ def _emit_target(b: EZ80Builder, world: World) -> None:
     b.jp_z("BN_CANT")
     b.ld_hl_nn(0)
     b.ld_l_a()
-    b.ld_de_label("NAMESHIFT")
+    b.push_hl()
+    b.ld_de_label("NAMEROOM")
+    b.add_hl_de()
+    b.ld_a_hl()
+    b.ld_hl_label("HERE")
+    b.cp_hl()
+    b.pop_hl()
+    b.jp_nz("BN_ATDOOR")             # not at their door: no turn, no shift said
+    b.ld_de_label("NAMEHOME")
     b.add_hl_de()
     b.ld_a_hl()
     b.ld_mem_label_a("BT_SHIFT")
     b.ld_a_n(2)
     b.ld_mem_label_a("BT_KIND")
+    if away_label is not None:
+        # The card's check, if it knows the person: their document, resolved
+        # as `ASK` resolves it.
+        b.ld_hl_mem_label("WHO_TITLE")
+        b.call("TS_RESOLVE")
+        b.jr_c("BN_ROTA")
+        b.ld_hl_mem_label("IOBUF", 6)
+        b.ld_mem_label_hl("TS_WHO")
+        b.ld_a_n(3)
+        b.ld_mem_label_a("BT_KIND")
+        b.label("BN_ROTA")
     b.call("BW_MET")
     b.jp_nc("BW_GO")
     b.call("OB_RESET")
@@ -393,6 +429,11 @@ def _emit_target(b: EZ80Builder, world: World) -> None:
     b.ld_hl_label("BT_ATHOME")
     b.call("OB_STR")
     b.jp("BW_SAY")
+    b.label("BN_ATDOOR")
+    b.ld_hl_label("BT_ATDOOR")
+    b.call("PRWRAP")
+    b.call("PRNL")
+    b.jp("NOTURN")
     b.label("BN_NOBODY")
     b.call("WHO_NOBODY")
     b.jp("NOTURN")

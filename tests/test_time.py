@@ -24,12 +24,15 @@ import libplan
 import libpresence
 import libtime
 import libworld
+import test_presence as presence
 from libhost import AgonHost
 from libworld import Door, Name, Room, Rule, Thing, World
 
 #: Landing 1, a Cafeteria off it, landing 2, and a ring of doors off that.
 L1, CAFETERIA, L2, RING, HYDRO = range(5)
-F_READ = 0
+F_READ, F_NIGHT = range(2)
+#: Down to the second landing and west along the ring: the doors' room.
+TO_RING = ("down", "west")
 
 
 def bell_world(bells: bool = True, deadline: int | None = None) -> World:
@@ -46,10 +49,12 @@ def bell_world(bells: bool = True, deadline: int | None = None) -> World:
     return World(
         rooms=rooms, things=[Thing("notice", "A notice.", L1)],
         doors=[Door(RING, "600A", "Dana P. Ortiz lives here.",
-                    subject="Dana P. Ortiz")],
+                    subject="Dana P. Ortiz"),
+               Door(RING, "630A", "Holston Becker lives here.",
+                    subject="Holston Becker")],
         names=[Name("Dana P. Ortiz", door=0, shift=1, work=HYDRO),
                Name("Lisa V. Morris", flags=(F_READ,), shift=0, work=HYDRO),
-               Name("Holston Becker")],
+               Name("Holston Becker", door=1)],
         rules=rules, messages=["The siren sounds."], bells=bells)
 
 
@@ -58,7 +63,7 @@ def timed_world() -> World:
     never reaches - and that reads the shift, so it also keeps the day."""
     world = bell_world(False, deadline=300)
     world.rules.append(Rule(when=[(libworld.C_SHIFT, 2)],
-                            then=[(libworld.A_SET, 5, 0)]))
+                            then=[(libworld.A_SET, F_NIGHT, 0)]))
     return world
 
 
@@ -147,16 +152,16 @@ def test_a_target_that_makes_no_sense_asks_when_and_is_not_a_turn(typed):
     assert "The siren sounds." not in out
 
 
-def test_wait_until_a_person_is_home_waits_for_the_rota():
+def test_wait_until_a_person_is_home_waits_for_their_door_to_answer():
     # Ortiz works Second Shift, 1400 to 2200, and eats the hour after.
-    out, _ = play(bell_world(False), "wait until 1500",
+    out, _ = play(bell_world(False), "wait until 1500", *TO_RING,
                   "wait until ortiz is home")
     assert screen(out, "wait until ortiz is home") == (
         "Time passes. It is 2300. The next changeover is at 0600.")
 
 
 def test_a_person_already_home_is_said_not_waited_for():
-    out, _ = play(bell_world(False), "wait until dana ortiz is home")
+    out, _ = play(bell_world(False), *TO_RING, "wait until dana ortiz is home")
     assert screen(out, "wait until dana ortiz is home") == (
         "Dana P. Ortiz is already home.")
 
@@ -167,17 +172,64 @@ def test_a_person_not_yet_read_about_is_not_known_by_a_surname():
         "You do not know anybody called 'MORRIS'.")
 
 
-def test_a_whole_name_is_enough_for_anybody_the_world_holds():
-    # Morris works First Shift, and eats the hour after it: home at 1500.
-    out, _ = play(bell_world(False), "wait until lisa morris is home")
-    assert screen(out, "wait until lisa morris is home") == (
+def test_waiting_for_somebody_is_only_at_their_door_and_costs_no_turn():
+    # Whole names are known from anywhere; none of them is answered from a
+    # landing, whoever has a door, and none of it is a turn.
+    world = bell_world(False, deadline=2)
+    typed = ("wait until dana ortiz is home", "wait until lisa morris is home",
+             "wait until holston becker is home")
+    out, host = play(world, *typed, *typed)
+    for command in typed:
+        assert screen(out, command) == libtime.AT_DOOR
+    assert "The siren sounds." not in out
+    assert host.io_bytes == 0
+
+
+def test_the_reply_away_from_the_door_is_the_same_for_everybody():
+    # Morris works the shift the player starts on, Ortiz the next, Becker
+    # none, and a stranger has no door: the same words from the landing.
+    replies = {screen(play(bell_world(False), command)[0], command)
+               for command in ("wait until dana ortiz is home",
+                               "wait until lisa morris is home",
+                               "wait until holston becker is home")}
+    assert replies == {"You would have to wait at their door."}
+
+
+def test_a_door_that_is_not_theirs_does_not_answer_either():
+    # Morris has no door at all, even standing on the ring; Becker's door is
+    # on it but Dana's is the one beside him.
+    out, _ = play(bell_world(False), *TO_RING, "wait until lisa morris is home")
+    assert screen(out, "wait until lisa morris is home") == libtime.AT_DOOR
+
+
+def test_somebody_without_a_shift_is_always_home_at_their_door():
+    out, _ = play(bell_world(False), *TO_RING, "wait until holston becker is home")
+    assert screen(out, "wait until holston becker is home") == (
+        "Holston Becker is already home.")
+
+
+def shared_world() -> World:
+    """Dana, on Second Shift, shares her door with Kay on First."""
+    world = bell_world(False)
+    world.names.append(Name("Kay Ortiz", door=0, shift=0))
+    return world
+
+
+def test_a_household_is_home_when_any_of_it_is():
+    # At 1400 Dana is on shift and Kay has come off to eat; at 1500 Kay is
+    # home, and the door is answered although Dana is at work until 2200.
+    out, _ = play(shared_world(), "wait until 1400", *TO_RING,
+                  "wait until dana ortiz is home")
+    assert screen(out, "wait until dana ortiz is home") == (
         "Time passes. It is 1500. The next changeover is at 2200.")
 
 
-def test_somebody_without_a_shift_is_always_home():
-    out, _ = play(bell_world(False), "wait until holston becker is home")
-    assert screen(out, "wait until holston becker is home") == (
-        "Holston Becker is already home.")
+def test_a_household_is_out_only_when_everybody_in_it_is():
+    world = shared_world()
+    dana, kay = 0, 3
+    assert [libtime.rota_out(world, dana, 4 * (h - 6)) for h in (14, 15, 22)] \
+        == [True, False, False]
+    assert libtime.household_mask(world, dana) == libtime.household_mask(world, kay)
 
 
 def test_home_is_the_rotas_and_waiting_ends_the_moment_it_says_so():
@@ -192,32 +244,40 @@ def test_home_is_the_rotas_and_waiting_ends_the_moment_it_says_so():
 # --- the same turns as waiting turn by turn -----------------------------------------
 
 
-def test_wait_until_reaches_only_states_single_waits_reach():
+def overlay_after(world: World, *commands: str) -> bytes:
+    """The overlay the device holds after `commands`: the clock, the flags,
+    everything a restore would bring back."""
+    _, host = play(world, *commands, "save")
+    return host.files["SILO1.SAV"]
+
+
+@pytest.mark.parametrize("target, turns", [("the changeover", 31), ("1000", 15),
+                                           ("0000", 71), ("1400", 31),
+                                           ("2215", 64)])
+def test_wait_until_leaves_the_device_where_single_waits_leave_it(target, turns):
+    """The fair-play claim, on the device: the state after `WAIT UNTIL` is the
+    state after that many `WAIT`s - same clock, same flags, same everything.
+    The count is the turns it must cost, held here as a number."""
+    world = timed_world()
+    once = overlay_after(world, f"wait until {target}")
+    many = overlay_after(world, *["wait"] * turns)
+    assert once == many
+    assert overlay_after(world, *["wait"] * (turns - 1)) != once
+
+
+def test_the_reference_agrees_a_wait_until_costs_what_the_single_waits_cost():
     world = timed_world()
     start = world.start_state()
-    for target in ("wait until the changeover", "wait until 1000",
-                   "wait until 0000"):
-        after = world.step(start, target)
-        state = start
-        for _ in range(after.turn - start.turn):
-            state = world.step(state, "wait")
-        assert state == after
     assert world.step(start, "look") == world.step(start, "wait")
-
-
-def test_waiting_is_never_cheaper_than_waiting_turn_by_turn():
-    world = timed_world()
-    start = world.start_state()
-    after = world.step(start, "wait until the changeover")
-    assert after.turn - start.turn == 31
-    after = world.step(start, "wait until 1000")
-    assert after.turn - start.turn == 15
+    for target, turns in (("the changeover", 31), ("1000", 15), ("0000", 71)):
+        after = world.step(start, f"wait until {target}")
+        assert after.turn - start.turn == turns
 
 
 def test_explore_round_the_day_finds_every_wait_until():
     world = bell_world(False, deadline=2)
     world.rules.append(Rule(when=[(libworld.C_SHIFT, 2)],
-                            then=[(libworld.A_SET, 5, 0)]))
+                            then=[(libworld.A_SET, F_NIGHT, 0)]))
     search = world.explore(cycle=True, max_states=2_000_000)
     assert search.cut_at is None
     known = set(search.states)
@@ -236,8 +296,13 @@ def test_the_planner_waits_for_a_shift_in_a_few_commands():
     assert turns is not None and waits is not None
     assert len(turns) == 64
     assert waits == ["wait until the changeover", "look"] * 2
-    out, _ = play(world, *waits)
+    out, _ = play(world, *waits, "time")
     assert out.count("Time passes.") == 2
+    # The goal holds on the device: Third Shift is on, at 2215, and the
+    # sixty-four single looks the planner took by default end at the same.
+    assert screen(out, "time") == "It is 2215. The next changeover is at 0600."
+    stepped, _ = play(world, *turns, "time")
+    assert screen(stepped, "time") == screen(out, "time")
 
 
 # --- the bell -----------------------------------------------------------------------
@@ -354,13 +419,80 @@ def test_help_and_the_detective_know_the_new_verbs():
     assert "TIME" in detective.HELP and "WAIT" in detective.HELP
 
 
-def test_no_case_opts_in_to_the_bell_yet():
+def test_every_case_opts_in_to_the_bell():
     """Case 7's walkthrough is 132 turns, so four changeovers fall inside
-    it; a bell on would add four lines to a transcript pinned byte for
-    byte (`tests/transcripts/case7.txt`)."""
+    it, and `tests/transcripts/case7.txt` holds them."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "data" / "silo"))
     import cases
-    assert frozenset() == cases.BELLED
+    assert frozenset(cases.SHAPES) == cases.BELLED
     if not cases.DB_PATH.exists():
         pytest.skip("no data/silo.db")
-    assert not cases.world_for_seed(7).bells
+    assert cases.world_for_seed(7).bells
+
+
+# --- at a door with a card: the knock every turn ------------------------------------
+
+
+@pytest.fixture(scope="module")
+def named_card(tmp_path_factory):
+    """`test_presence`'s card, with its people in the world's names."""
+    return presence.presence_card(tmp_path_factory.mktemp("named"), named=True)
+
+
+def asks_until_answered(named_card, start: int, door: str) -> int:
+    """Knocking at `door` once a turn from `start` looks in: how many turns
+    went by before one was answered."""
+    other = "600A" if door == "630A" else "630A"
+    out, _ = presence.play(named_card, *["look"] * start, *[f"ask {door} about {other}"] * 120)
+    answers = presence.replies(out)
+    return next(n for n, said in enumerate(answers) if presence.AWAY not in said)
+
+
+@pytest.mark.parametrize("start", [0, 5, 26, 31, 55, 78, 90])
+@pytest.mark.parametrize("door, person", [("600A", "ann first"), ("630A", "ben second"),
+                                          ("660A", "cat third"), ("690A", "eve third"),
+                                          ("690A", "dan first")])
+def test_waiting_for_a_person_is_knocking_every_turn(named_card, start, door, person):
+    """The household check the door makes, errands included: the wait ends on
+    the clock the first answered knock was made at, and says it is already home
+    when the first knock is."""
+    wait = f"wait until {person} is home"
+    out, _ = presence.play(named_card, *["look"] * start, wait, "time")
+    shown = " ".join(out.split("> " + wait, 1)[1].split("> time", 1)[0].split())
+    turns = asks_until_answered(named_card, start, door)
+    clock = start + 1 + turns
+    if turns == 0:
+        assert shown.endswith("is already home."), shown
+    else:
+        assert f"It is {libtime.hhmm(clock)}." in shown, (shown, clock)
+
+
+# --- the clock's top ----------------------------------------------------------------
+
+
+def test_the_reference_stops_at_the_clocks_top_as_the_device_does():
+    """`CLOCK` saturates at 65,535, which is not a multiple of a shift: past
+    it no bell rings and no wait for the changeover is ever met, where an
+    unclamped 65,536 would have been both."""
+    top = libworld.CLOCK_TOP
+    world = bell_world()
+    assert (top + 1) % libtime.CHANGEOVER_TURNS == 0
+    assert not libtime.due(world, top + 1)
+    assert not libtime.due(world, top + 1000)
+    assert not libtime.met(world, libtime.Until(libtime.WAITING), top + 1)
+    assert libtime.due(world, top - 31)
+
+
+def test_the_device_rings_no_bell_at_the_clocks_top():
+    """Saturate the clock by saving a game at the top, and the next turns say
+    nothing of a bell. The overlay is `SV`, the stamp, then `CLOCK` after the
+    flags; here it is found by diffing a save at clock 1 and at clock 2."""
+    world = bell_world()
+    first = overlay_after(world, "look")
+    second = overlay_after(world, "look", "look")
+    at = next(i for i in range(len(first)) if first[i] != second[i])
+    top = bytearray(first)
+    top[at:at + 2] = libworld.CLOCK_TOP.to_bytes(2, "little")
+    out, _ = play(world, "restore", "look", "look", "look", files={
+        "SILO1.SAV": bytes(top)})
+    assert "A bell rings" not in out and "comes off" not in out

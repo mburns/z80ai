@@ -139,6 +139,8 @@ Level 19 of Silo 18 lies in Up Top.
 Level 20
 Level 20 of Silo 18 lies in Up Top. West of the stair the corridor runs all
 the way round: 72 dwellings on 3 rings.
+A bell rings through the stairwell: the changeover. Boots on the stair, and
+the Cafeteria will be full for the next hour.
 
 > down
 Level 21
@@ -274,6 +276,7 @@ all the way round: 72 dwellings on 3 rings.
 Level 48
 Level 48 of Silo 18 lies in The Mids. West of the stair the corridor runs
 all the way round: 72 dwellings on 3 rings.
+Boots on the stair as Third Shift goes on and Second Shift comes off.
 
 > down
 Level 49
@@ -408,6 +411,7 @@ Level 75 of Silo 18 lies in The Mids.
 > down
 Level 76
 Level 76 of Silo 18 lies in The Mids.
+Boots on the stair as First Shift goes on and Third Shift comes off.
 
 > down
 Level 77
@@ -547,6 +551,8 @@ The corridor runs all the way round the stair: 72 doors on 3 rings, a number
 painted on every one. The stair is east.
 You can see note1.
 You can see note3.
+Doors close along the corridor behind Second Shift; First Shift is on its
+way to the Cafeteria.
 
 > take note1
 Taken.

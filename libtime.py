@@ -30,7 +30,7 @@ moves the player, as a `GO TO` journey does (`libtravel`). The target is:
 
     the changeover   the clock reaches the next shift's start
     0600             the hour, a quarter-hour multiple, on the clock
-    <name> is home   the rota puts a case person at home (`World.names`)
+    <name> is home   the door the player stands at is answered (see below)
 
 Fair play is the argument `libtravel` makes for `GO TO`: it is never
 cheaper than the same number of single waits, so every state it reaches is
@@ -38,10 +38,15 @@ one the single-`WAIT` moves reach, in the same turns. `World.explore` does
 not enumerate it, `WAIT` is the same state as `LOOK`, and
 `tests/test_time.py` holds the claim.
 
-"Home" is the rota's answer, `libpresence.scheduled`: not on shift and not
-eating the hour after. Errands are hashed from a person's corpus document,
-which the standalone world does not hold, and no document a case can write
-says where somebody was on an errand either (`cases.schedule_says`).
+"Home" is the answer to a knock, and only at that person's door. Away from
+it the reply is `AT_DOOR`, the same for everybody and no turn: a wait that
+worked from anywhere would read a suspect's shift before the rota was read.
+At the door it is exactly the check `ASK` makes there - the household out,
+`libpresence.household_out` - so waiting equals knocking every turn. With a
+card the device calls that check itself, errands included. A world with no
+card has no corpus document to hash an errand from (nor can a case write
+one: `cases.schedule_says`), so `rota_out` is the same check over the
+household the world's own names make, by rota alone.
 
 ## The bell
 
@@ -53,20 +58,20 @@ overlay byte (`LESSON`) records that it has. It names only a shift - "First
 Shift", never a person - which is the sightings rule of #148: the narrator
 may say who is *about*, by role, and never introduces a name.
 
-It is **opt-in**, `World.bells`, as `World.sightings` is. A changeover
-falls every 32 turns and `tests/transcripts/case7.txt` is 132 turns long,
-so on by default it would say something four times in a transcript that is
-pinned byte for byte. A case does not opt in yet (`cases.BELLED`).
+It is **opt-in**, `World.bells`, as `World.sightings` is, and every
+generated case opts in (`cases.BELLED`). A changeover falls every 32 turns,
+so `tests/transcripts/case7.txt` hears it at clocks 32, 64, 96 and 128.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import libpresence
 import libworld
-from libworld import NOISE_WORDS, World, _State, phrase_of, tie_question
+from libworld import NOISE_WORDS, Name, World, _State, phrase_of, tie_question
 
 #: A turn a changeover falls on: every shift is eight hours, which is 32
 #: turns, and the game opens on one - so the clock's multiples of it.
@@ -98,6 +103,10 @@ WHEN = ("Wait until when? A time such as 0600, the changeover, or a name "
         "and 'is home'.")
 #: Words that name the changeover.
 CHANGEOVER_WORDS = ("CHANGEOVER", "BELL")
+
+#: What a wait for somebody to be home says away from their door. Not a turn,
+#: and nothing in it depends on who was asked.
+AT_DOOR = "You would have to wait at their door."
 
 WAITING, HOUR, HOME = "changeover", "hour", "home"
 
@@ -143,7 +152,10 @@ def time_of_day(clock: int) -> int:
 
 
 def due(world: World, clock: int) -> bool:
-    """Whether the tick that made the clock `clock` was a changeover."""
+    """Whether the tick that made the clock `clock` was a changeover. The
+    device's clock stops at `CLOCK_TOP`, which is not a multiple of a shift,
+    so past it nothing rings."""
+    clock = min(clock, libworld.CLOCK_TOP)
     return world.bells and clock > 0 and clock % CHANGEOVER_TURNS == 0
 
 
@@ -200,17 +212,55 @@ class Until(NamedTuple):
     name: int = 0
 
 
-def is_home(world: World, name: int, clock: int) -> bool:
-    shift = world.names[name].shift
-    return libpresence.scheduled(shift, clock_hour(clock)) is None
+#: Whether the household behind a name's door is out at a clock: the knock.
+Knock = Callable[[int, int], bool]
 
 
-def met(world: World, until: Until, clock: int) -> bool:
+def household(world: World, name: int) -> list[Name]:
+    """Everybody behind the door a name lives at, or the name alone."""
+    door = world.names[name].door
+    if door is None:
+        return [world.names[name]]
+    return [who for who in world.names if who.door == door]
+
+
+def rota_out(world: World, name: int, clock: int) -> bool:
+    """`libpresence.household_out` for a world with no card: every member
+    is on shift or eating the hour after, by the rota alone. A member with
+    no shift is at home. Errands need a corpus document and are left out."""
+    hour = clock_hour(clock)
+    return all(libpresence.scheduled(who.shift, hour) is not None
+               for who in household(world, name))
+
+
+def household_mask(world: World, name: int) -> int:
+    """`rota_out` as the device holds it: a bit a member's shift, and bit 7
+    for a member with none, who is never away. The household is out when
+    every bit is in the hour's away mask."""
+    mask = 0
+    for who in household(world, name):
+        mask |= 0x80 if who.shift is None else 1 << who.shift
+    return mask
+
+
+def at_door(world: World, name: int, here: int) -> bool:
+    """Whether `here` is the ring the name's door is on."""
+    door = world.names[name].door
+    return door is not None and world.doors[door].room == here
+
+
+def met(world: World, until: Until, clock: int,
+        out: Knock | None = None) -> bool:
+    """Whether `until` holds at `clock`. A person is home when the knock
+    at their door is answered; `out` is that check, by default `rota_out`."""
+    clock = min(clock, libworld.CLOCK_TOP)
     if until.kind == WAITING:
         return clock % CHANGEOVER_TURNS == 0
     if until.kind == HOUR:
         return time_of_day(clock) == until.tod
-    return is_home(world, until.name, clock)
+    if out is None:
+        return not rota_out(world, until.name, clock)
+    return not out(until.name, clock)
 
 
 def parse(world: World, command: str, here: int,
@@ -278,16 +328,21 @@ class Waited(NamedTuple):
 
 
 def wait(world: World, state: _State, command: str, clock: int,
-         bells: Bells | None = None) -> Waited:
+         bells: Bells | None = None, out: Knock | None = None) -> Waited:
     """`command`, a `wait` of some kind, taken in `state` with the device's
     clock at `clock` - the number of ticks it has made, which is the model's
     `state.turn` plus one. `bells` carries the lesson across commands; with
-    none the wait still stops on a bell, and says nothing of it."""
+    none the wait still stops on a bell, and says nothing of it. `out` is
+    the knock a wait for somebody to be home makes (`met`)."""
     here = state.here
     until = parse(world, command, here, state.flags)
     if isinstance(until, str):
         return Waited([until], [], None, state)
-    if until is not None and until.kind != WAITING and met(world, until, clock):
+    if until is not None and until.kind == HOME \
+            and not at_door(world, until.name, here):
+        return Waited([AT_DOOR], [], None, state)
+    if until is not None and until.kind != WAITING \
+            and met(world, until, clock, out):
         text = (f"It is already {hhmm(clock)}." if until.kind == HOUR else
                 f"{world.names[until.name].title} is already home.")
         return Waited([text], [], None, state)
@@ -300,7 +355,7 @@ def wait(world: World, state: _State, command: str, clock: int,
         clock += 1
         line = heard.ring(state.here, clock)
         steps.append(Step(state, said, line))
-        if until is None or said or line or met(world, until, clock):
+        if until is None or said or line or met(world, until, clock, out):
             break
     return Waited([PASSES], steps, None if until is None else time_line(clock),
                   state)

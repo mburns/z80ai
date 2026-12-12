@@ -71,6 +71,9 @@ class Plan:
                               f"{MAX_COMMANDS} commands")
 
 
+#: How many times a stopped `go to` is begun again before it is walked.
+JOURNEY_TRIES = 4
+
 #: A walkthrough longer than this is a loop, not a solution.
 MAX_COMMANDS = 2_000
 
@@ -189,13 +192,20 @@ def _go(p: Plan, room: int) -> None:
     if p.state.here == room:
         return
     if p.travel:
-        # One command, where the room's own name takes the player there; a
-        # journey something stopped part way is finished on foot.
+        # One command, where the room's own name takes the player there. A
+        # journey something stopped part way - a bell, a rule that prints -
+        # is begun again where it stopped, a few times, and then finished on
+        # foot.
         command = f"go to {p.world.rooms[room].name.lower()}"
-        if p.world.step(p.state, command) is not None:
+        for _ in range(JOURNEY_TRIES):
+            before = p.state.here
+            if p.world.step(p.state, command) is None:
+                break
             p.do(command)
             if p.state.here == room:
                 return
+            if p.state.here == before:
+                break
     parents: dict[int, tuple[int, str]] = {}
     seen = {p.state.here}
     queue = deque([p.state.here])

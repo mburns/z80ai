@@ -139,11 +139,10 @@ SHAPES = (AT_HOME, ON_DUTY)
 SIGHTED: frozenset[str] = frozenset()
 
 #: The shapes whose worlds say the bell (`World.bells`, `libtime`): one line
-#: on the turn a shift changes, and a fuller one the first time. None opts in
-#: yet, because a changeover falls every 32 turns and `case7.txt` is 132 turns
-#: long - four changeovers inside the walkthrough that transcript pins byte
-#: for byte. Turning it on is a decision to regenerate that transcript.
-BELLED: frozenset[str] = frozenset()
+#: on the turn a shift changes, and a fuller one the first time. Every shape
+#: opts in: a changeover falls every 32 turns, so `case7.txt` (132 turns)
+#: hears four of them, and that transcript was regenerated for it.
+BELLED: frozenset[str] = frozenset(SHAPES)
 
 #: The hour the gate log puts the killer on the stair, which is the hour of
 #: death the presence shape holds every alibi against.

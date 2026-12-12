@@ -462,4 +462,6 @@ def go(world: World, state: _State, command: str,
     path = route(world, state.here, place.found[0].room)
     if not path:
         return None
-    return journey(world, state, path).state
+    # A changeover stops a journey on the landing it rang on, as it does on
+    # the device - where the model's clock is the device's (see `journey`).
+    return journey(world, state, path, bells=Bells(world)).state

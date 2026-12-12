@@ -378,7 +378,8 @@ def emit_reset(b: EZ80Builder, world: World) -> None:
 
 
 def emit_world_routines(b: EZ80Builder, world: World,
-                        ask_label: str, testify_label: str | None = None) -> None:
+                        ask_label: str, testify_label: str | None = None,
+                        away_label: str | None = None) -> None:
     """Everything a turn needs, and nothing about how the program starts.
 
     Split out so the oracle binary can hold a world as well. That direction
@@ -396,6 +397,11 @@ def emit_world_routines(b: EZ80Builder, world: World,
     in `TS_WHOBUF` and `TS_WHOMBUF`: the card's testimony in a merged binary
     with a name index, and otherwise a stub emitted here that says nobody
     answers - which is true of every door in a world with no card.
+
+    `away_label` is where `WAIT UNTIL <name> IS HOME` asks the card whether
+    the household is out - the check `ASK` makes, `PR_AWAY` - and is given
+    only where the card has one; otherwise the wait reads the rota
+    (`buildtime`).
     """
     if testify_label is None:
         testify_label = "TS_NOCARD"
@@ -437,7 +443,7 @@ def emit_world_routines(b: EZ80Builder, world: World,
     buildnotes.emit_routines(b, V_SUSPECTS)
     buildinterview.emit_routines(b, world)
     buildcomplete.emit_routines(b, world)
-    buildtime.emit_routines(b, world)
+    buildtime.emit_routines(b, world, away_label)
 
 
 def emit_world_tables(b: EZ80Builder, world: World) -> None:
