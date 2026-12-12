@@ -141,6 +141,7 @@ the only thing it can do.
 | `ALTERED[]` | which records it is serving rewritten — **1 byte a topic, in RAM** |
 | `ACCUSED` | whether the one accusation has been made — **1 byte, in RAM** |
 | `PWHERE[]` | where each person is now — **1 byte each, in RAM** |
+| `HEARD[]` | what each of a case's people has been asked — **1 byte a name, in RAM, only with an interview** |
 
 Only the bottom ten change. The image is identical on every copy, so a saved
 game is the overlay and nothing else: **13 bytes** for the six-room world as it
@@ -1560,6 +1561,137 @@ hardware session to say whether the screen needs it.
 routines, twelve rows of nine bytes and their text. A plain move pays one
 jump more in the dispatcher and still reads nothing.
 
+## An interview, not a lookup
+
+```
+> go to lisa v. morris
+...
+> ask 1000a about the night
+'Where I was that night is written down,' says Lisa V. Morris. 'Find it, and
+you will not need me to tell you.'
+
+> go to sheriff's office
+...
+> take roster
+...
+> go to it
+...
+> take log
+...
+> go to lisa v. morris
+...
+> ask lisa morris about the night
+'You asked me that already.' 'I was on post from 2200 to 0600,' says Lisa V.
+Morris. 'It is on the duty list.'
+
+> ask 1000a about brittney t. crawford
+'Brittney T. Crawford? We were neighbours.' says Lisa V. Morris.
+
+> show log to 1000a
+Lisa V. Morris reads the entry twice. 'Level 107, 0310, through, down. No
+return logged before 0600. A gate log says who went through a gate. It does
+not say why.'
+
+> show roster to lisa morris
+Lisa V. Morris finds their own name on the duty list. 'On post from 2200 to
+0600. The dispatcher signed it, not me.'
+```
+
+A door's testimony answers from the records, is true or "I don't know",
+and never changes. The people a case names now answer some things out of
+the image first, at their door, by door word or by name: where they were
+on the night, what they were to the victim, and what they make of a
+document held up to them with `SHOW <thing> TO <person>`. A question asked
+twice is answered "You asked me that already", and the same answer.
+`libinterview.py` is the reference and `buildinterview.py` the device.
+
+**Nothing said at a door tells the player more than the documents in their
+hands.** That is the whole design, and it is checked rather than hoped:
+
+- *The night* is the person's claim in their alibi document's own words
+  (`Clue.quote`, the phrase the casebook repeats) - but only once that
+  document has been picked up. Before it, everybody says the same thing:
+  that it is written down somewhere. Said aloud from the start it would
+  have been an oracle: in the presence shape the killer's claim is a
+  statement to the deputy that nobody else made, "home asleep at 0300"
+  against the innocents' "home at three in the morning", and asking the
+  circle in turn would have found the one who said it differently.
+- *A document shown* is answered in one form of words for its kind -
+  `cases.SHOWN_LINES`, the duty list's, the gate log's, the rota's -
+  filled with the person's name and the document's quote, by everybody it
+  names; anybody it does not name hands it back (`NOT_MINE`). Whether a
+  document names somebody is on its face, so the reply is fixed by what
+  the player already holds. The killer shown the gate log deflects - "A
+  gate log says who went through a gate. It does not say why." - in words
+  an innocent named in a gate log would say. Nothing admits anything; the
+  confession is the accusation's.
+- A document must be carried to be shown, so the killer can only be
+  confronted with the breaking document once the player has found it.
+- *The victim* is the relation, which the card's testimony says too.
+
+`cases._check_interview` is the proof's half for this, run on every case
+built: every answer with names, quotes and relations masked is one form of
+words for its question and document kind, killer and innocent alike, and
+a claim appears only behind the flag of the document it quotes. A
+confession written for the killer alone, or a claim ungated, is refused.
+`tests/test_interview.py` holds the replies to the same rule from the
+outside, for every set of documents a player could hold in all three lie
+shapes.
+
+**`SHOW` sets a flag.** Every answer to a document that names somebody
+sets a flag of its own, taken from below the clues' - so a goal can ask
+for the killer confronted with the gate log, and `libplan` will walk it:
+take the log, go to the door, `show log to 1000a`. `explore` follows a
+`SHOW` that sets a flag, by door word, and nothing else - an answer
+changes `HEARD` and nothing a rule or the goal reads - so a world with no
+interview explores as it did (92,064 for the mystery). A small case world
+- an office with the gate log, a landing, a ring of two doors - is 6
+states without its interview and 9 with one `SHOW` that sets a flag, the
+three rooms over again with the flag set, and its shortest walkthrough
+is the planner's. A whole silo is past `explore`'s cap with or without
+it, as it always was, and `libplan` is the instrument there. Case 7's goal is not
+changed, so its walkthrough and `case7.txt` are what they were; a goal
+that also wants the killer confronted is 346 commands from the planner,
+inside the deadline of 396.
+
+**Memory is a byte a person.** `HEARD`, in the overlay after `PWHERE`, has
+a bit a question - the night, and each of the first seven names - so a
+restore remembers what was asked. It is only there in a world with an
+interview: case 7's overlay went from 89 bytes to 95, one for each of its
+six names, and every other world's from what it was to what it was. The
+count `C_ASKED` keeps is per topic and the same for everybody, which is
+why it could not say who had been asked.
+
+| case 7 (`data/silo.db`, `--demography 1 --seed 18`), standing at 1000A after the walkthrough | instructions | card bytes |
+|---|---:|---:|
+| `look`, for scale | 4,873 | 0 |
+| `knock 1000a` | 6,175 | 0 |
+| `ask 1000a about the night` | 8,398 | 0 |
+| `ask lisa morris about the night` | 22,457 | 0 |
+| `ask 1000a about brittney t. crawford` | 21,346 | 0 |
+| `show log to 1000a` | 12,199 | 0 |
+| `show log to lisa morris` | 25,105 | 0 |
+| `show notice to 1000a`, which does not name her | 6,448 | 0 |
+
+`ask 1000a about the night` was 23,081 instructions before, all of it the
+parser failing to find a word called `NIGHT` before the door said nobody
+answers. A name costs what it always did on top of the door. `CASE7.bin`
+went from 368,233 bytes to 372,194: 26 answers of eight bytes, 2,766
+bytes of their text, and the routines. A world with no interview carries
+`SHOW` and its messages and none of the rest - `SILO.bin` grew 433 bytes -
+and asks as it did. The walkthrough is 414,603 instructions either side
+of the change, and a plain move still reads nothing.
+
+**What it does not do.** A case's person answers at their door whatever
+the hour: presence is the card's (`libpresence`), and the standalone game
+has no card, so nobody is out. Pressing - asking again and again raising
+the household's attention until the door stays shut for a shift - is not
+here; it is new state that `explore` and the planner would both have to
+carry, and is the next piece of #145. A person with no line for a question
+shrugs in the standalone game, where the merged binary asks the card.
+`ASK` of a `Person` in an authored world is unchanged: their dialogue has
+no memory.
+
 ## What it does not do yet
 
 A corpus person the world does not hold - not on this ring, not in the
@@ -1590,7 +1722,8 @@ is also the reason there is no status line to put it on.
 `C_ASKED` tests a topic against zero. The count is stored, because the byte is
 spent either way and a threshold opcode would want it already there, but
 nothing exposes it — "asked three times" is one `cp` away and has not been
-needed.
+needed. It is a count a topic, not a person: the interview's memory is
+`HEARD`, a bit a question a person.
 
 The state search grows with the flags a world actually uses, and `explore`
 raises rather than guesses when it passes 200,000 states. Three hundred rooms

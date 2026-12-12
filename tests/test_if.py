@@ -677,9 +677,11 @@ def test_a_world_costs_the_oracle_what_it_says(merged):
     # (#144) - 1.7 KB of resolver, 0.7 KB of manual and 0.5 KB of buffers;
     # 11,062 with `GO TO` (#143), a route search, a walk and the stair's
     # encounters; 11,790 with the casebook (#146), three routines, their
-    # messages and a line of manual. Still the small half, by a factor of
-    # three.
-    assert carried - plain < 12_000
+    # messages and a line of manual; 12,223 with `SHOW` (#145), its five
+    # messages, the name after a thing, and two lines of manual - a world
+    # with no interview emits none of the rest. Still the small half, by a
+    # factor of three.
+    assert carried - plain < 12_500
 
 
 # --- the world, before anything is emitted ------------------------------------

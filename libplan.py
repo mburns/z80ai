@@ -261,10 +261,37 @@ def _set_flag(p: Plan, flag: int) -> None:
             p.do(f"ask {person.name} about {topic.words[0].lower()}")
             if p.state.flags[flag]:
                 return
+        # An answer at somebody's door that sets it: the gate, the thing to
+        # hold up, their door, and the question.
+        for a in w.interview:
+            if a.sets != flag:
+                continue
+            if a.gate != NONE:
+                _set_flag(p, a.gate)
+            if a.ask == libworld.SHOWN:
+                _take(p, a.thing)
+            _go(p, w.doors[w.names[a.who].door].room)   # type: ignore[index]
+            p.do(_question(w, a))
+            if p.state.flags[flag]:
+                return
         # A rule that sets it: its conditions, then a turn for it to fire.
         _fire_rule_doing(p, libworld.A_SET, flag, f"flag {flag}")
     finally:
         p.seeking.discard(key)
+
+
+def _question(w: World, a: libworld.Answer) -> str:
+    """The command that asks `a`: by the door word where the door is theirs,
+    and by their whole name where they share it."""
+    name = w.names[a.who]
+    door = w.doors[name.door]  # type: ignore[index]
+    whom = (door.name if door.subject is not None
+            and door.subject.upper() == name.title.upper() else name.title).lower()
+    if a.ask == libworld.SHOWN:
+        return f"show {w.things[a.thing].name} to {whom}"
+    if a.ask == libworld.NIGHT:
+        return f"ask {whom} about the night"
+    return f"ask {whom} about {w.names[a.ask - libworld.ABOUT].title.lower()}"
 
 
 def _fire_rule_doing(p: Plan, action: int, arg: int, what: str) -> None:

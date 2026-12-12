@@ -774,6 +774,10 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
 
     world.names = _names(world, case, emitted, found)
     world.casebook, world.known_by = casebook(case, world.names, emitted, found)
+    things = {thing.name: index for index, thing in enumerate(world.things)}
+    world.interview = interview(case, world.names, emitted, found,
+                                [things[c.word] for c in emitted], flags_from)
+    _check_interview(case, world)
     world.sightings = case.shape in SIGHTED
     world.culprit = case.killer
     world.win_text = (f"There is a long silence at the door of {case.killer}. "
@@ -902,6 +906,139 @@ def casebook(case: Case, names: list[libworld.Name], emitted: list[Clue],
         notes.extend(libworld.Note(index, _line(c), flag[c.word])
                      for c in records(s.name))
     return notes, known
+
+
+#: What a suspect was to the victim, as they say it at the door. The
+#: relation is the corpus's and the testimony's, and every suspect has one.
+RELATION: dict[str, str] = {
+    "spouse": "We were married.", "housemate": "We shared a flat.",
+    "neighbour": "We were neighbours.", "colleague": "We worked the same shift.",
+    "committee": "We sat on the same committee."}
+
+#: Where a claim is written, as the person who made it says so.
+WRITTEN = {ROSTER: "It is on the duty list.", NOTE: "It is on a neighbour's note.",
+           STATEMENT: "It is in my statement to the deputy."}
+
+#: What somebody says when a document that names them is held up at their
+#: door, by its kind: one form of words a kind, filled with their name and
+#: the document's own `quote`, so the killer shown the gate log says what
+#: anybody named in a gate log would. None of it admits anything; the
+#: confession is the accusation's (`GIVEAWAY`).
+SHOWN_LINES: dict[str, str] = {
+    FILE: "{name} reads their own line in the Judicial file and hands it back. "
+          "'Judicial writes down every quarrel in the silo. A quarrel is not a "
+          "death.'",
+    ROSTER: "{name} finds their own name on the duty list. '{Quote}. The "
+            "dispatcher signed it, not me.'",
+    LOG: "{name} reads the entry twice. '{Quote}. A gate log says who went "
+         "through a gate. It does not say why.'",
+    NOTE: "{name} reads the note. '{Quote}. Ask the household next along; they "
+          "wrote it.'",
+    STATEMENT: "{name} reads the statement. '{Quote}. That is what I told the "
+               "deputy, and I have not changed it.'",
+    ROTA: "{name} finds their own name on the rota. '{Quote}. That is where the "
+          "rota put the shift.'",
+}
+
+
+def _night(name: str) -> str:
+    """Where somebody was, before the player holds the document that says."""
+    return (f"'Where I was that night is written down,' says {name}. 'Find it, "
+            f"and you will not need me to tell you.'")
+
+
+def interview(case: Case, names: list[libworld.Name], emitted: list[Clue],
+              found: list[int], things: list[int],
+              flags_from: int) -> list[libworld.Answer]:
+    """What each suspect with a door says at it (`libinterview`).
+
+    - **The night**: their claim in their alibi document's own words
+      (`Clue.quote`), once that document is held; before it, one deflection,
+      the same for everybody. In the presence shape the killer's claim is
+      their own statement, which nobody else made - said aloud before the
+      statement was found, its words would single them out.
+    - **The victim**: what they were to them (`RELATION`).
+    - **A document shown** that names them: its kind's `SHOWN_LINES`, and a
+      flag of its own, taken from below `flags_from`, that the goal and the
+      planner can read. A document that does not name them is `NOT_MINE`.
+    """
+    flag = {clue.word: f for clue, f in zip(emitted, found, strict=True)}
+    papers = {c.kind: c for c in emitted}
+    alibi = {c.alibis: c if c.text else papers[c.kind]
+             for c in case.clues if c.alibis is not None}
+    answers: list[libworld.Answer] = []
+    shown = flags_from
+    for index, s in enumerate(case.circle, start=1):
+        assert names[index].title == s.name
+        if names[index].door is None:
+            continue                 # nowhere to be asked
+        said = alibi[s.name]
+        answers += [
+            libworld.Answer(index, libworld.NIGHT,
+                            f"'I was {said.quote},' says {s.name}. "
+                            f"'{WRITTEN[said.kind]}'", gate=flag[said.word]),
+            libworld.Answer(index, libworld.NIGHT, _night(s.name)),
+            libworld.Answer(index, libworld.ABOUT,
+                            f"'{case.victim}? {RELATION[s.how]}' says {s.name}.")]
+        for clue, thing in zip(emitted, things, strict=True):
+            if clue.kind in SHOWN_LINES and s.name in clue.text:
+                shown -= 1
+                answers.append(libworld.Answer(
+                    index, libworld.SHOWN, _shown(clue, s.name), thing=thing,
+                    sets=shown))
+    if shown < 0:
+        raise Unfair(f"{flags_from - shown} answers want more flags than the "
+                     f"world reserves")
+    return answers
+
+
+def _shown(clue: Clue, name: str) -> str:
+    """A document of `clue`'s kind held up to `name`, who it names."""
+    quote = clue.quote[:1].upper() + clue.quote[1:]
+    return SHOWN_LINES[clue.kind].format(name=name, Quote=quote)
+
+
+def _check_interview(case: Case, world: World) -> None:
+    """The proof's half for the interview: nothing said at a door picks out
+    the killer. For every question, the killer's answer with names and the
+    documents' quotes masked is the answer an innocent gives to the same
+    question about a document of the same kind - so a reply is fixed by
+    the documents the player holds and whether they name the person asked,
+    never by guilt - and every claim is said only behind the flag of the
+    document it quotes."""
+    titles = [n.title for n in world.names]
+    quotes = sorted({c.quote for c in case.clues if c.quote}, key=len, reverse=True)
+    kind_of = {thing.name: c.kind for thing in world.things
+               for c in case.clues if c.word == thing.name}
+    # The document whose flag gates an answer: picking it up sets it.
+    held_by = {rule.then[0][1]: kind_of.get(world.things[rule.when[0][1]].name, "")
+               for rule in world.rules
+               if rule.when[0][0] == libworld.C_HAVE and rule.then[0][0] == libworld.A_SET}
+
+    def mask(text: str) -> str:
+        for title in titles:
+            text = text.replace(title, "NAME")
+        for quote in quotes:
+            text = text.replace(quote, "QUOTE").replace(
+                quote[:1].upper() + quote[1:], "QUOTE")
+        for relation in RELATION.values():
+            text = text.replace(relation, "RELATION")
+        return text
+
+    shapes: dict[tuple[int, str, str], set[str]] = {}
+    for a in world.interview:
+        shown = kind_of[world.things[a.thing].name] if a.ask == libworld.SHOWN else ""
+        gate = held_by.get(a.gate, "?") if a.gate != libworld.NONE else ""
+        shapes.setdefault((a.ask, shown, gate), set()).add(mask(a.text))
+        claims = any(q in a.text for q in quotes)
+        if a.ask == libworld.NIGHT and claims != (a.gate != libworld.NONE):
+            raise Unfair(f"{titles[a.who]} says their claim "
+                         + ("before its document is held" if claims
+                            else "in words no document has"))
+    for key, said in shapes.items():
+        if len(said) > 1:
+            raise Unfair(f"the answers to {key} are not one form of words, so "
+                         f"one could pick out the killer: {sorted(said)}")
 
 
 def _room_for(rooms: dict[str, int], place: str) -> str:

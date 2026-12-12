@@ -243,6 +243,18 @@ def _emit_phrase(b: EZ80Builder) -> None:
     b.jp("WP_LP")
 
     b.label("WP_KEEP")
+    # `AFTER_THING`: the first word that means something is the thing
+    # shown, and the name starts after it, the way it does after ABOUT.
+    b.ld_a_mem_label("WHO_WANT")
+    b.cp_n(libworld.AFTER_THING)
+    b.jp_nz("WPK_CMP")
+    b.ld_a_mem_label("WHO_PART")
+    b.or_a()
+    b.jp_nz("WPK_CMP")
+    b.ld_a_n(libworld.AFTER_THING)
+    b.ld_mem_label_a("WHO_PART")
+    b.jp("WP_DROP")
+    b.label("WPK_CMP")
     b.ld_a_mem_label("WHO_PART")
     b.ld_c_a()
     b.ld_a_mem_label("WHO_WANT")
