@@ -679,9 +679,11 @@ def test_a_world_costs_the_oracle_what_it_says(merged):
     # encounters; 11,790 with the casebook (#146), three routines, their
     # messages and a line of manual; 12,223 with `SHOW` (#145), its five
     # messages, the name after a thing, and two lines of manual - a world
-    # with no interview emits none of the rest. Still the small half, by a
-    # factor of three.
-    assert carried - plain < 12_500
+    # with no interview emits none of the rest; 16,918 with Tab, `?`, "Did
+    # you mean" and `HELP <verb>` (#164) - 1.7 KB of routines, 1.5 KB of help
+    # text, 0.6 KB of tables, 0.4 KB of buffers and the editor's two keys. Still
+    # the small half, by a factor of two.
+    assert carried - plain < 17_500
 
 
 # --- the world, before anything is emitted ------------------------------------

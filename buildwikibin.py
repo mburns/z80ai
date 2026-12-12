@@ -640,7 +640,7 @@ def build(num_docs: int, index_name: str = "WIKI.IDX",
                 buildtestimony.emit_testimony(
                     b, oracle.relations, oracle.forward_at, oracle.num_edges)
         _emit_classifier(b, oracle)
-    _emit_console(b)
+    _emit_console(b, complete=world is not None)
     if world is not None:
         # The world's turn, entered with a line already in INPBUF. `TURN` is
         # the label everything in `buildif` jumps to when it is done, and here
@@ -1660,13 +1660,16 @@ def _emit_ambig(b: EZ80Builder, world: libworld.World | None) -> None:
     b.db(0)
 
 
-def _emit_console(b: EZ80Builder) -> None:
+def _emit_console(b: EZ80Builder, complete: bool = False) -> None:
     """The four console routines, shared with any other Agon program.
 
     Lifted into `libagonio` when the turn loop wanted the same ones. The
     emission is unchanged, which `test_codegen_stability` is the check on.
+
+    With a world in the build the line editor also takes Tab and the up arrow
+    (`buildcomplete`); Tab does nothing at the archive's screen.
     """
-    libagonio.emit_console(b, MAX_INPUT_LEN)
+    libagonio.emit_console(b, MAX_INPUT_LEN, complete=complete)
 
 
 

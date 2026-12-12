@@ -21,7 +21,7 @@ from typing import Any, ClassVar
 # Entry points and memory maps come from the target modules rather than being
 # restated: the emulator's idea of where BDOS sits and the code generator's have
 # to agree, and the surest way to guarantee that is to have only one of them.
-from libagon import AGON_CR
+from libagon import AGON_CR, AGON_TAB, AGON_UP
 from libagon import FA_CREATE_ALWAYS as AGON_FA_CREATE_ALWAYS
 from libagon import FA_CREATE_NEW as AGON_FA_CREATE_NEW
 from libagon import FA_OPEN_ALWAYS as AGON_FA_OPEN_ALWAYS
@@ -62,6 +62,17 @@ CPM_STACK = 0xE000
 
 # --- CP/M --------------------------------------------------------------------
 
+
+#: Keys a test types into an Agon: embed them in a line of `stdin`, as `"knock
+#: 1" + AGON_TAB`. Tab and cursor up are what MOS sends (`libagon.AGON_TAB`,
+#: `libagon.AGON_UP`). `AGON_HALT` and `AGON_PEEK` are no keys at all: the first is
+#: where the run stops, before anything after it is read, and the second notes the
+#: line the editor holds and how much has been printed (`AgonHost.peek`) and goes
+#: on. Both are control codes a keyboard does not send as text.
+AGON_TAB_KEY = chr(AGON_TAB)
+AGON_UP_KEY = chr(AGON_UP)
+AGON_HALT = "\x03"
+AGON_PEEK = "\x04"
 
 #: The key that ends a line, on every machine here. Asserted rather than
 #: written as 13, because the shared shim below has to agree with all three
@@ -482,6 +493,11 @@ class AgonHost(_StdinKeys):
         #: Bytes served from the card. bench.py reports this rather than
         #: pretending a hook that costs no T-states cost some.
         self.io_bytes = 0
+        #: Where the editor's line is held - the addresses of `INPBUF` and of
+        #: `INPLEN` - for `AGON_PEEK`, which a test that wants to see the line
+        #: sets. `peeks` is then a (line, characters printed so far) for each.
+        self.peek: tuple[int, int] | None = None
+        self.peeks: list[tuple[str, int]] = []
         self.cpu.hooks[MOS_RST_OUTCHAR] = self._out_char
         self.cpu.hooks[MOS_RST_API] = self._mos_api
         self.cpu.sp = 0x0BFF00
@@ -539,6 +555,20 @@ class AgonHost(_StdinKeys):
         return self._emit_char(cpu)
 
     def _getkey(self, cpu: Z80) -> bool:
+        # A peek is not a key either: it notes the line the editor holds and how
+        # much has been printed, and the key after it is delivered as usual.
+        while self.stdin and self.stdin[0][:1] == AGON_PEEK and self.peek is not None:
+            self.stdin[0] = self.stdin[0][1:]
+            where, count = self.peek
+            held = bytes(cpu.mem[where:where + cpu.mem[count]])
+            self.peeks.append((held.decode("latin-1"), len(self.output)))
+        if self.stdin and self.stdin[0][:1] == AGON_HALT:
+            # The run stops with the line half typed, so a test can read what
+            # the editor holds. Nothing is delivered and nothing is executed.
+            self.stdin.pop(0)
+            self.finished = True
+            cpu.halted = True
+            return False
         return self._feed_key(cpu)
 
     def _load(self, cpu: Z80) -> bool:

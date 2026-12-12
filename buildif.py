@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import buildcomplete
 import buildinterview
 import buildnotes
 import buildtravel
@@ -144,6 +145,10 @@ V_NOTES = V_GO + 1
 V_SUSPECTS = V_NOTES + 1
 #: Hold a thing up at somebody's door (`buildinterview`). A turn.
 V_SHOW = V_SUSPECTS + 1
+#: `?` and `WHAT`: what makes sense here, listed (`buildcomplete`). Not a turn.
+#: Its id is far from the run above so that a verb added to it moves nothing, and
+#: it is tested before the chain, where it costs every command two instructions.
+V_WHAT = 0xF0
 
 #: Stack margin below the top of SRAM, matching every other Agon build here.
 STACK_MARGIN = 0x1000
@@ -173,7 +178,7 @@ def _words(world: World) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
               ("SAVE", V_SAVE), ("RESTORE", V_RESTORE), ("LOAD", V_RESTORE),
               ("KNOCK", V_KNOCK), ("ACCUSE", V_ACCUSE), ("HELP", V_HELP),
               ("GO", V_GO), ("NOTES", V_NOTES), ("SUSPECTS", V_SUSPECTS),
-              ("SHOW", V_SHOW)]
+              ("SHOW", V_SHOW), ("WHAT", V_WHAT), ("?", V_WHAT)]
 
     nouns = [(thing.name.upper(), index)
              for index, thing in enumerate(world.things)]
@@ -266,7 +271,7 @@ def build(world: World, org: int = AGON_LOAD_ADDR) -> EZ80Builder:
     b.ld_hl_nn(0)
     b.ret()
 
-    libagonio.emit_console(b, MAX_INPUT_LEN)
+    libagonio.emit_console(b, MAX_INPUT_LEN, complete=True)
     emit_world_tables(b, world)
     emit_world_ram(b, world)
     return b
@@ -292,6 +297,8 @@ def emit_dispatch(b: EZ80Builder, quit_label: str) -> None:
     b.jr_c("BADVERB")
     b.ld_mem_label_a("VERB")
 
+    b.cp_n(V_WHAT)
+    b.jp_z("DO_WHAT")
     b.cp_n(V_QUIT)
     b.jp_z(quit_label)
     b.cp_n(V_LOOK)
@@ -341,6 +348,8 @@ def emit_dispatch(b: EZ80Builder, quit_label: str) -> None:
     b.call("PRWORD")
     b.ld_hl_label("MSGQUOTE")
     b.call("PRSTR")
+    b.call("CP_DYM")                 # a word a letter or two off a verb is said
+    b.jp_nc("NOTURN")                # so, and is not a turn
     b.jp("TURN")
 
 
@@ -416,12 +425,7 @@ def emit_world_routines(b: EZ80Builder, world: World,
     buildtravel.emit_routines(b, world)
     buildnotes.emit_routines(b, V_SUSPECTS)
     buildinterview.emit_routines(b, world)
-
-    b.label("DO_HELP")
-    b.ld_hl_label("MSGHELP")
-    b.call("PRWRAP")
-    b.call("PRNL")
-    b.jp("NOTURN")
+    buildcomplete.emit_routines(b, world)
 
 
 def emit_world_tables(b: EZ80Builder, world: World) -> None:
@@ -432,6 +436,7 @@ def emit_world_tables(b: EZ80Builder, world: World) -> None:
     buildtravel.emit_tables(b, world)
     buildnotes.emit_tables(b, world)
     buildinterview.emit_tables(b, world)
+    buildcomplete.emit_tables(b, world, {word for word, _ in verbs})
 
 
 def emit_world_ram(b: EZ80Builder, world: World,
@@ -448,6 +453,7 @@ def emit_world_ram(b: EZ80Builder, world: World,
     buildtravel.emit_ram(b, world)
     buildnotes.emit_ram(b)
     buildinterview.emit_ram(b)
+    buildcomplete.emit_ram(b)
 
 
 def _ldptr(b: EZ80Builder) -> None:
@@ -2128,7 +2134,11 @@ MESSAGES: dict[str, str] = {
         "Casebook: NOTES lists what the documents you have picked up say, "
         "by person; SUSPECTS, once you know who they are, each one's motive "
         "and alibi. Neither is a turn.\n"
-        "SAVE and RESTORE, with a slot 1 to 9. HELP, this. QUIT."),
+        "SAVE and RESTORE, with a slot 1 to 9. HELP, this; HELP and a verb "
+        "says how that verb is used. QUIT.\n"
+        "WHAT, or ?, lists what makes sense here and is not a turn. Tab "
+        "finishes the word you have begun from what you know, and a second "
+        "Tab lists the choices; the up arrow brings back the last line."),
 }
 
 
