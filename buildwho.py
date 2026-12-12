@@ -36,7 +36,17 @@ is enough for anybody the world holds.
 Two people that one word fits are two people the player did not tell
 apart, and acting on the first would be a coin they cannot see - the
 archive's rule (`AMBIG`), kept here. The device names them and asks:
-"Which Morris: Lisa V. Morris or Kevin P. Morris?" Not a turn.
+"Which Morris: Lisa V. Morris or Kevin P. Morris?" Not a turn. The line
+goes to `SILO.ASK`, as does a name that fits nobody - both are lines the
+author did not foresee - so neither reads the card, but both write to it.
+
+## At their door, a name is the door
+
+`ACCUSE` by name acts on the door the name resolves to, with the door's
+own comparison: the household behind it against the culprit, and an empty
+flat refused. So a name can never mean more than its door - a victim named
+on the widower's door is an accusation of the widower's household, as the
+door would be.
 """
 
 from __future__ import annotations

@@ -296,7 +296,9 @@ def phrase_of(line: str, part: int) -> str:
     middle initial can be `A`. `WHO_PHRASE` on the device."""
     kept: list[str] = []
     current = 0
-    for word in [w.upper() for w in line.split()][1:]:
+    # On 0x20 alone, as the device splits: a tab or a non-breaking space is
+    # part of a word, and normalising then drops it.
+    for word in [w.upper() for w in line.split(" ") if w][1:]:
         if word == "ABOUT":
             if current == 0:
                 current = 1
@@ -1346,29 +1348,26 @@ class World:
                                  self._clock(), self._logged_cap()))
         if command in moves:
             return moves[command]
-        return self._accuse_by_name(state, command)
+        return self._accuse_by_name(state, command, moves)
 
-    def _accuse_by_name(self, state: _State, command: str) -> _State | None:
+    def _accuse_by_name(self, state: _State, command: str,
+                        moves: dict[str, _State]) -> _State | None:
         """`accuse <name>`, which `explore` does not enumerate - a name is
         another way of saying a door it already follows - but which `step`
         must take, so a walkthrough or a player that names somebody is held
         to the same model. Legal where the device would act: one person,
-        whose door is in this room. Guilty if the person is the culprit, so
-        at the culprit's door it is the door's accusation exactly."""
-        words = command.split()
-        if (len(words) < 2 or words[0].upper() != "ACCUSE"
-                or self.culprit is None or state.accused):
+        whose door is in this room - and then it *is* that door's
+        accusation, the household compared and an empty flat refused, so a
+        name can never mean more than the door it resolves to."""
+        words = [w for w in command.split(" ") if w]
+        if not words or words[0].upper() != "ACCUSE" or not phrase_of(command, 0):
             return None
         count, found = self.resolve(phrase_of(command, 0), state.here,
                                     state.flags)
         if count != 1 or found[0].door is None \
                 or self.doors[found[0].door].room != state.here:
             return None
-        assert self.won is not None and self.lost is not None
-        guilty = found[0].title.upper() == self.culprit.upper()
-        flag = self.won if guilty else self.lost
-        changed = state._replace(accused=1, flags=_set(state.flags, flag, 1))
-        return self._settle(changed, self._heat_cap(), set(), self._clock())
+        return moves.get(f"accuse {self.doors[found[0].door].name.lower()}")
 
     def satisfied(self, state: _State, conditions: list[tuple[int, int]]) -> bool:
         """Whether every condition holds in `state`."""

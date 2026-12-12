@@ -1251,7 +1251,24 @@ def _emit_ask(b: EZ80Builder, world: World, testify_label: str) -> None:
     b.ld_mem_label_hl("WHO_ELSE")
     b.xor_a()
     b.call("WHO_DOOR")
+    b.jp_nc("AN_FOUND")
+    # `ask morris rice` - two words, no ABOUT, fitting nobody - is a person
+    # and a topic run together, not a name. Said back as the form, and not
+    # a turn, rather than "nobody called MORRIS RICE".
+    b.ld_a_mem_label("WHO_WHY")
+    b.or_a()
+    b.jp_nz("WHO_FAIL")
+    b.ld_a_mem_label("WHO_PART")
+    b.or_a()
+    b.jp_nz("WHO_FAIL")              # there was an ABOUT
+    b.ld_a_mem_label("WHO_WORDS")
+    b.cp_n(2)
     b.jp_c("WHO_FAIL")
+    b.ld_hl_label("MSGASKFORM")
+    b.call("PRWRAP")
+    b.call("PRNL")
+    b.jp("NOTURN")
+    b.label("AN_FOUND")
     b.ld_mem_label_a("ASKDOOR")
     b.ld_hl_mem_label("WHO_TITLE")
     b.ld_de_label("TS_WHOBUF")
@@ -2016,6 +2033,8 @@ MESSAGES: dict[str, str] = {
     "MSGNOACCUSE": "There is nobody here to accuse of anything.",
     "MSGACCUSEWHO": "Accuse whom?",
     "MSGACCUSED": "You have made your accusation.",
+    "MSGASKFORM": "Ask whom about what? ASK a door, a person or a name ABOUT "
+                  "something.",
     # `tests/test_names_as_nouns.py` sends every capitalised word of this to
     # the parser, so the manual cannot name a verb the game does not have.
     "MSGHELP": (
@@ -2079,6 +2098,7 @@ def _emit_accuse(b: EZ80Builder, world: World) -> None:
     b.label("AC_DOOR")
     b.call("DOORID")
     b.jp_c("AC_NAME")
+    b.label("AC_ATDOOR")             # A: a door here, DOORROW this room's
     b.call("DOORSUBJ")
     b.ld_a_hl()
     b.or_a()
@@ -2088,19 +2108,16 @@ def _emit_accuse(b: EZ80Builder, world: World) -> None:
     b.jp_z("AC_WIN")
     b.jp("AC_LOSE")
 
-    # A name, at their door. The person is compared, not the household: at
-    # the culprit's own door the two are the same accusation, and a case
-    # puts no culprit behind a door they share (`cases._door_names`).
+    # A name, at their door, is the door's accusation and nothing else: the
+    # household is compared, so a name whose door is empty or somebody
+    # else's - a victim on the widower's door - answers as the door does.
     b.label("AC_NAME")
     b.ld_hl_label("BADNOUN")
     b.ld_mem_label_hl("WHO_ELSE")
     b.xor_a()
     b.call("WHO_DOOR")
     b.jp_c("WHO_FAIL")
-    b.ld_hl_mem_label("WHO_TITLE")
-    b.ld_de_label("CULPRIT")
-    b.call("STREQ")
-    b.jp_z("AC_WIN")
+    b.jp("AC_ATDOOR")
 
     b.label("AC_LOSE")
     b.ld_a_n(1)

@@ -1255,15 +1255,43 @@ nine.
 **A tie is a question back, here too.** Two people one word fits are asked
 about, in the order `World.resolve` finds them, and it is not a turn. A
 name that fits nobody is named back - `You do not know anybody called 'ZZ
-QQ'.` - and a one-word miss is the verb's own refusal.
+QQ'.` - and a one-word miss is the verb's own refusal. A tie and a miss
+both append the line to `SILO.ASK`, like any line nothing could act on.
 
-**At their door.** A name resolves to a person and through their door to a
-room. Named where the door is, the verb acts on the door: `knock lisa
-morris` is `knock 1000a`, and `accuse lisa morris` compares *her* with the
-culprit, which at the culprit's door is the door's own accusation - a case
-never puts a culprit behind a door they share. Named anywhere else, the
-game says where they live and spends nothing: the one accusation is not
-used up by a name said on the wrong floor. `World.step` takes `accuse
+**At their door, a name is the door.** A name resolves to a person and
+through their door to a room. Named where the door is, the verb acts on the
+door and nothing else: `knock lisa morris` is `knock 1000a`, and `accuse
+lisa morris` is `accuse 1000a` - the household compared with the culprit,
+an empty flat refused with "Nobody answers." So a name can never mean more
+than its door. The victim is filed at her flat, which after a death is
+empty or her widower's; naming her there is that door's accusation, and
+the first version, which compared the person instead, spent the one shot
+where the door refused it. Named anywhere else, the game says where they
+live and spends nothing: the one accusation is not used up by a name said
+on the wrong floor, nor by a tie or a name that fits nobody.
+
+**"Met" means "in this room".** One word reaches the households on the
+doors around the player and the case's people whose door is here - the
+names written beside the doors they are looking at - and nobody they spoke
+to two floors up. Nothing records a meeting; it is where the player
+stands.
+
+**A whole name is a test of who is in the case.** `World.names` holds the
+victim and the circle, and a whole name reaches any of them from anywhere,
+before a document has been read: `knock destiny moore` on the first turn
+says where she lives, where a stranger's name says nobody is called that.
+So a player who guesses names can learn who the persons of interest are
+before the Judicial file says so. It does not say which of them did it -
+every one resolves alike, and the accusation is still the door's - and the
+file names them all a few levels down the stair, so it is a shortcut to the
+cast, not to the culprit. Gating whole names on the flags too would close
+it, and would also make `knock lisa v. morris` fail for a player who read
+her name on a door; this keeps the door.
+
+**`ASK` without `ABOUT`.** `ask 600a notice` still works word by word. Two
+words that fit nobody - `ask morris rice` - are a person and a topic run
+together, so the game gives the form back (`ASK ... ABOUT ...`) and it is
+not a turn. `World.step` takes `accuse
 <name>` where the device does, and `explore` does not enumerate it - a name
 is another way of saying a door it already follows - so the state count of
 every world is what it was.

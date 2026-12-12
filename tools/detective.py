@@ -159,10 +159,15 @@ SYSTEM = (f"{HELP}\n\n{OPENING}\n\nReply with exactly one command for the "
 
 #: What the parser says when it did not match. The texts are the game's own,
 #: so a reworded message is followed here rather than silently missed.
-REFUSALS = tuple(buildif.MESSAGES[key].rstrip("'") for key in (
+REFUSALS = (*(buildif.MESSAGES[key].rstrip("'") for key in (
     "MSGVERB", "MSGNOUN", "MSGWHAT", "MSGNOONE", "MSGNODOOR",
-    "MSGACCUSEWHO", "MSGKNOCKWHAT")) + tuple(
-    buildwho.MESSAGES[key].rstrip("'") for key in ("WS_NOBODY", "WS_WHICH"))
+    "MSGACCUSEWHO", "MSGKNOCKWHAT", "MSGASKFORM")),
+    buildwho.MESSAGES["WS_NOBODY"].rstrip("'"))
+
+#: A name that fits several people, asked back: "Which Morris: A or B?" -
+#: matched on its shape, the typed name in capitals and a colon, so "Which
+#: slot? 1 to 9." and prose that happens to start with "Which" are not it.
+TIE = re.compile(r"Which [A-Z][A-Za-z0-9]*( [A-Z][A-Za-z0-9]*)*: \S")
 
 #: How a run ended. `error` and `hang` are the harness's failures rather than
 #: the player's, and are kept out of a solve rate's denominator.
@@ -424,7 +429,7 @@ def closing_message(world: libworld.World) -> str | None:
 def refusal(screen: str) -> str | None:
     """The parser's refusal in a screen, or None if it matched."""
     for line in screen.splitlines():
-        if line.startswith(REFUSALS):
+        if line.startswith(REFUSALS) or TIE.match(line):
             return line.strip()
     return None
 
@@ -432,17 +437,19 @@ def refusal(screen: str) -> str | None:
 def accused(world: libworld.World, room: int, command: str,
             flags: tuple[int, ...] = ()) -> str:
     """Who an `accuse` named: the household on a door in the room it was
-    typed in, or the one person a name fits there - `World.resolve`, with
-    the flags the game had set, which is what the device resolves against.
-    The word itself if neither."""
+    typed in, by its number or by the one person a name fits there -
+    `World.resolve`, with the flags the game had set, which is what the
+    device resolves against. The word itself if neither."""
     words = command.split()
     word = words[1].lower() if len(words) > 1 else ""
-    for door in world.doors:
-        if door.room == room and door.name.lower() == word and door.subject:
-            return door.subject
     count, found = world.resolve(libworld.phrase_of(command, 0), room,
                                  flags or (0,) * world.flags)
-    return found[0].title if count == 1 else word
+    named = found[0].door if count == 1 else None
+    for index, door in enumerate(world.doors):
+        if door.room == room and door.subject and (
+                door.name.lower() == word or index == named):
+            return door.subject
+    return word
 
 
 # --- a run --------------------------------------------------------------------

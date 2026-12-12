@@ -159,6 +159,40 @@ def test_accusing_somebody_else_by_name_loses():
     assert said(out, "Wrong.")
 
 
+def test_a_name_on_an_empty_door_refuses_as_the_door_does_and_spends_nothing():
+    world = names_world()
+    world.names.append(Name("Jesse C. Reed", door=3))          # 700A, no key
+    out, _ = play(world, "west", "accuse jesse reed", "east", "down",
+                  "accuse 100b")
+    assert said(out, "Nobody answers.")
+    assert said(out, "Ortiz does not deny it.")
+
+
+def test_a_name_on_somebody_elses_door_accuses_that_household():
+    """A victim filed at the widower's flat: naming her at the door is the
+    door's accusation, which is the widower's household's."""
+    world = names_world()
+    world.names.append(Name("Brittney T. Crawford", door=4))   # Ortiz's door
+    by_name, _ = play(world, "down", "accuse brittney crawford")
+    by_door, _ = play(world, "down", "accuse 100b")
+    assert said(by_name, "Ortiz does not deny it.")
+    assert by_name.replace("brittney crawford", "100b") == by_door
+
+
+def test_a_name_after_the_accusation_is_spent_is_refused():
+    out, _ = play(names_world(), "west", "accuse 1000a", "accuse lisa morris")
+    assert said(out, "Wrong.")
+    assert said(out, "You have made your accusation.")
+
+
+def test_a_tie_or_a_miss_under_accuse_spends_nothing():
+    out, _ = play(names_world(), "west", "accuse morris", "accuse zara quill",
+                  "east", "down", "accuse dana ortiz")
+    assert said(out, "Which Morris: Lisa V. Morris or Kevin P. Morris?")
+    assert said(out, "You do not know anybody called 'ZARA QUILL'.")
+    assert said(out, "Ortiz does not deny it.")
+
+
 def test_the_model_takes_a_name_where_the_device_does():
     world = names_world()
     start = world.start_state()
@@ -186,6 +220,34 @@ def test_asking_a_name_is_asking_their_door():
     assert by_name.replace("lisa morris", "1000a") == by_door
 
 
+def test_a_name_after_about_that_fits_two_is_asked_back_and_is_not_a_turn():
+    world = names_world()
+    world.rules.append(Rule(when=[(libworld.C_TURN, 2)],
+                            then=[(libworld.A_PRINT, 2, 0)]))
+    out, _ = play(world, "west", "ask 600a about morris")
+    assert said(out, "Which Morris: Lisa V. Morris or Kevin P. Morris?")
+    assert "A clock ticks." not in out
+
+
+def test_ask_without_about_is_told_the_form_and_is_not_a_turn():
+    world = names_world()
+    world.rules.append(Rule(when=[(libworld.C_TURN, 2)],
+                            then=[(libworld.A_PRINT, 2, 0)]))
+    out, _ = play(world, "west", "ask morris rice")
+    assert said(out, buildif.MESSAGES["MSGASKFORM"])
+    assert "A clock ticks." not in out
+
+
+def test_a_non_breaking_space_is_part_of_a_word_on_both_sides():
+    """The device splits on 0x20 alone, so `lisa<NBSP>morris` is one word
+    that normalises to LISAMORRIS - and so does the reference."""
+    typed = "knock lisa" + chr(0xA0) + "morris"
+    assert libworld.phrase_of(typed, 0) == "LISAMORRIS"
+    out, _ = play(names_world(), "west", typed)
+    assert "Lisa V. Morris lives here." not in out
+    assert "There is no door marked" in out
+
+
 def test_help_lists_only_verbs_the_parser_knows_and_is_not_a_turn():
     world = names_world()
     world.rules.append(Rule(when=[(libworld.C_TURN, 1)],
@@ -201,6 +263,61 @@ def test_help_lists_only_verbs_the_parser_knows_and_is_not_a_turn():
     assert said(out, "KNOCK on a door, or on somebody by name.")
     assert out.index("A clock ticks.") > out.index("> " + verbs[0].lower())
     assert "I do not know the word" not in out
+
+
+def walk_to(world: World, room: int) -> list[str]:
+    """The moves from the start to `room`, breadth first."""
+    came: dict[int, tuple[int, str] | None] = {world.start: None}
+    queue = [world.start]
+    while queue:
+        here = queue.pop(0)
+        for direction, there in world.rooms[here].exits.items():
+            if there not in came:
+                came[there] = (here, direction.lower())
+                queue.append(there)
+    path: list[str] = []
+    step = came[room]
+    while step is not None:
+        path.insert(0, step[1])
+        step = came[step[0]]
+    return path
+
+
+@pytest.mark.parametrize("seed, said_at_door", [
+    (4, "Nobody answers."),       # the victim's flat is empty now
+    (7, "One accusation is what the Pact allows"),   # at her widower's door
+])
+def test_the_victim_named_at_her_door_is_that_doors_accusation(seed, said_at_door):
+    """From the shipped database, skipped without it. Review of #147: the
+    victim's name spent the accusation where her door refused it."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "data" / "silo"))
+    import cases
+
+    try:
+        world = cases.world_for_seed(seed)
+    except FileNotFoundError as why:
+        pytest.skip(str(why))
+    victim = world.names[0]
+    assert victim.door is not None
+    door = world.doors[victim.door]
+    path = walk_to(world, door.room)
+    words = victim.title.split()
+    first_last = f"{words[0]} {words[-1]}".lower()
+    game = buildif.build(world).build()
+    outs = []
+    for accusation in (f"accuse {door.name.lower()}", f"accuse {first_last}"):
+        host = AgonHost(stdin=[*path, accusation, "quit"], files={})
+        outs.append(host.run(game, max_cycles=2_000_000_000).split("> accuse")[-1])
+    assert said(outs[0], said_at_door)
+    assert outs[0].split("\n", 1)[1] == outs[1].split("\n", 1)[1]
+    state = world.start_state()
+    for move in path:
+        state = world.step(state, move)
+    assert world.step(state, f"accuse {first_last}") \
+        == world.step(state, f"accuse {door.name.lower()}")
 
 
 # --- over the card: testimony and the archive's LOOKUP ---------------------------------

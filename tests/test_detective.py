@@ -102,6 +102,14 @@ def test_knocking_on_a_name_from_anywhere_says_where_they_live(world):
     assert "Dana P. Ortiz lives at " in run.transcript
 
 
+def test_a_tie_question_is_a_refusal_and_other_whiches_are_not():
+    assert detective.refusal("Which Morris: Robert U. Morris or Lisa V. Morris?") \
+        == "Which Morris: Robert U. Morris or Lisa V. Morris?"
+    assert detective.refusal("Which Lisa Morris: Lisa V. Morris, Lisa K.") is not None
+    assert detective.refusal("Which slot? 1 to 9.") is None
+    assert detective.refusal("Which is to say, the stair goes on down.") is None
+
+
 def test_the_deadline_ends_a_run_that_never_accuses(world):
     run = _play(world, ["look"] * 100, max_turns=100)
 
