@@ -59,6 +59,11 @@ AGON_LF = 10
 AGON_BACKSPACE = 8
 AGON_DELETE = 127
 AGON_SPACE = 32
+#: Keys MOS's own line editor (`mos_EDITLINE`) reads as Tab and cursor up, which
+#: is the ASCII `mos_getkey` hands a program too. Not confirmed on hardware:
+#: no Agon has run this yet. Cursor down is 0x0A and left 0x08, as in MOS.
+AGON_TAB = 9
+AGON_UP = 0x0B
 
 #: Longest query the input line will accept. Longer than the Z80 targets allow,
 #: because nothing here is competing with the model for 64KB.

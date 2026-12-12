@@ -32,7 +32,7 @@ second scope of issue #62.
 
 from __future__ import annotations
 
-from libagon import MOS_API, MOS_GETKEY, MOS_OUTCHAR
+from libagon import AGON_TAB, AGON_UP, MOS_API, MOS_GETKEY, MOS_OUTCHAR
 from libez80 import EZ80Builder
 
 __all__ = ["MOS_API", "MOS_GETKEY", "MOS_OUTCHAR", "WRAP_WIDTH", "emit_console"]
@@ -44,8 +44,13 @@ __all__ = ["MOS_API", "MOS_GETKEY", "MOS_OUTCHAR", "WRAP_WIDTH", "emit_console"]
 WRAP_WIDTH = 76
 
 
-def emit_console(b: EZ80Builder, max_input_len: int) -> None:
-    """Emit the four routines. `max_input_len` bounds what READ_INPUT takes."""
+def emit_console(b: EZ80Builder, max_input_len: int, complete: bool = False) -> None:
+    """Emit the four routines. `max_input_len` bounds what READ_INPUT takes.
+
+    With `complete`, the line editor also takes Tab and the up arrow: Tab calls
+    `CP_COMPLETE`, up puts the last line sent back. The caller owes the labels
+    `buildcomplete` emits, and a build that does not ask is emitted as before.
+    """
     b.label("PRSTR")
     b.ld_a_hl()
     b.or_a()
@@ -142,12 +147,24 @@ def emit_console(b: EZ80Builder, max_input_len: int) -> None:
     b.label("READ_INPUT")
     b.xor_a()
     b.ld_mem_label_a("INPLEN")
+    if complete:
+        b.ld_mem_label_a("CP_AGAIN")
 
     b.label("RI_LOOP")
     b.ld_a_n(MOS_GETKEY)
     b.rst(MOS_API)
     b.or_a()
     b.jr_z("RI_LOOP")
+    if complete:
+        b.cp_n(AGON_TAB)
+        b.jp_z("RI_TAB")
+        # Any other key makes the next Tab a first one again.
+        b.ld_c_a()
+        b.xor_a()
+        b.ld_mem_label_a("CP_AGAIN")
+        b.ld_a_c()
+        b.cp_n(AGON_UP)
+        b.jp_z("RI_UP")
     b.cp_n(13)
     b.jr_z("RI_DONE")
     b.cp_n(8)
@@ -184,5 +201,51 @@ def emit_console(b: EZ80Builder, max_input_len: int) -> None:
     b.jr("RI_LOOP")
 
     b.label("RI_DONE")
+    if complete:
+        # One line kept, for the up arrow: whatever was sent last that was not
+        # empty.
+        b.ld_a_mem_label("INPLEN")
+        b.or_a()
+        b.jr_z("RI_NL")
+        b.ld_mem_label_a("CP_LASTLEN")
+        b.ld_bc_nn(0)
+        b.ld_c_a()
+        b.ld_hl_label("INPBUF")
+        b.ld_de_label("CP_LAST")
+        b.ldir()
+    b.label("RI_NL")
     b.call("PRNL")
     b.ret()
+
+    if complete:
+        b.label("RI_TAB")
+        b.call("CP_COMPLETE")
+        b.jp("RI_LOOP")
+
+        # Up: what was typed is wiped the way a backspace wipes it, and the
+        # last line sent is put back, echoed, as if it had been typed.
+        b.label("RI_UP")
+        b.ld_a_mem_label("CP_LASTLEN")
+        b.or_a()
+        b.jp_z("RI_LOOP")
+        b.ld_a_mem_label("INPLEN")
+        b.or_a()
+        b.jr_z("RI_REC")
+        b.ld_b_a()
+        b.label("RI_WIPE")
+        for code in (8, 32, 8):
+            b.ld_a_n(code)
+            b.rst(MOS_OUTCHAR)
+        b.djnz("RI_WIPE")
+        b.label("RI_REC")
+        b.ld_a_mem_label("CP_LASTLEN")
+        b.ld_mem_label_a("INPLEN")
+        b.ld_bc_nn(0)
+        b.ld_c_a()
+        b.ld_hl_label("CP_LAST")
+        b.ld_de_label("INPBUF")
+        b.ldir()
+        b.ld_a_mem_label("INPLEN")
+        b.ld_hl_label("INPBUF")
+        b.call("PRWORD")
+        b.jp("RI_LOOP")

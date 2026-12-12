@@ -1716,6 +1716,107 @@ shrugs in the standalone game, where the merged binary asks the card.
 `ASK` of a `Person` in an authored world is unchanged: their dialogue has
 no memory.
 
+## Tab finishes what you know
+
+The verbs had grown past what anyone remembers, and what each takes - a door
+mark, a name, a place, a paper - is a thing the player has to read the manual
+to know. The line editor now helps, and only with what the player has been
+told.
+
+```
+> go to level 107, the ring
+> knock <Tab><Tab>
+1200A  1200B  1200C  1230A  1230B  1230C  100A  100B  100C  130A  130B  130C
+200A  200B  200C  230A  230B  230C  300A  300B  ...
+> accuse li<Tab><Tab>
+Lisa X. Green  Linda Q. Butler  Lisa N. Moody  Lisa V. Morris
+> go to sher<Tab>
+> go to sheriff's office 
+> dwon
+I do not know the word 'DWON'.
+Did you mean DOWN?
+```
+
+On the ring of Level 107 the households beside the doors are met, so a Tab
+finishes them; the same `accuse li` on Level 1 offers nobody, because nothing is
+beside a door and no paper held says a name.
+
+**What a Tab draws on** is the words typed before the one begun. After no
+word, the verbs. After `KNOCK` or `ACCUSE`, the door marks of this ring, the
+households beside them and the names the player knows. After `ASK <x> ABOUT`,
+`NIGHT` (an interview's word), households and known names; after `GO TO`,
+every room, which `GO TO` resolves without being told anything; after `SHOW`,
+what is carried, and after `SHOW <x> TO` a person; after `TAKE` and `DROP` and
+`EXAMINE`, what is lying here and what is carried. The table is
+`libcomplete.CONTEXTS`; a verb a build has not got - `TIME` and `WAIT` are
+#161's - is left out of it by `libcomplete.contexts`, so extending the table is
+one line when the verb exists.
+
+One match fills in, in the case the line was begun in, and a space after it.
+Several fill what they share, and a second Tab lists them, two spaces apart
+and wrapped at the margin, twenty and then `...` - a ring is seventy-two doors
+and as many households. Anything else typed makes the next Tab a first again.
+The line is wiped and redrawn the way a backspace does it: nothing here sends a
+cursor key or a screen code.
+
+**It is a fair-play surface, so it is held like one.** A name is offered under
+the rule `KNOCK <surname>` already answers to (#144): the household beside a
+door on this ring, a name whose door is here, or a name a held document says.
+It is the same `WHO_KNOWN` on the device and `World.knows` in the reference.
+`tests/test_complete.py` checks, for every set of papers a player could hold
+in all three lie shapes, that nothing offered is not written in a held paper
+or beside a door here, that away from a door exactly the papers' names are
+offered and no more, that who did it is nothing to a Tab (the culprit swapped
+for an innocent changes no offer), and that the killer is offered exactly when
+an innocent is, under one rule. The issue asked that the circle not be
+listed before the Judicial file is held, and it is not listed *as a circle*:
+in the duty-list shape the roster and two notes name all six, and a player who
+holds them has all six names in their hand, which a Tab may therefore finish.
+
+**`?` and `WHAT`** list what is lying here, what is carried, the door marks,
+the households and people about, and the names known - a section each, only if
+it has anything - and say how to ask for more. **`HELP <verb>`** is that verb's
+forms and one example, the example built from this world's own first door and
+first thing (never a person, who would be a name not yet told). **A word a
+letter or two off a verb** - one for a word of three or fewer, two for longer,
+a swap of neighbours counting one, so `DWON` is `DOWN` - is named back after the
+usual refusal. `?`, `WHAT`, `HELP` and a near miss are not a turn, and a word
+nobody is near still is. **Up** puts back the last line sent from a
+one-line buffer.
+
+**Nothing is overlay and `case7.txt` is the file it was**, because scripted
+input never presses Tab. `libagonio.emit_console(complete=True)` is what asks
+for the keys, so the oracle and the search card are emitted as they were, and
+a Tab at the archive's screen is dropped.
+
+`libcomplete.Editor` takes the keys `READ_INPUT` takes and must print the
+characters and leave the line the device does; `tests/test_complete.py` runs
+random keystrokes through both, on random worlds and in random states put on
+the device as saved games, as `test_names_fuzz` does for the resolver.
+`AgonHost` types a Tab and an up arrow (`AGON_TAB_KEY`, `AGON_UP_KEY`), and two
+keys that are not keys: `AGON_PEEK` notes the line the editor holds, `AGON_HALT`
+stops the run with it half typed.
+
+| | instructions | card bytes |
+|---|---:|---:|
+| `knock ` Tab, Level 107's ring: 72 marks, 72 households, six names | 31,811 | 0 |
+| ... and the second Tab, which lists | 62,863 | 0 |
+| `accuse l` Tab | 31,579 | 0 |
+| `ask 1000a about ` Tab | 26,155 | 0 |
+| `go to lev` Tab: 187 rooms | 82,921 | 0 |
+| `take ` Tab | 1,216 | 0 |
+
+A candidate costs about two hundred instructions: copied, compared, counted.
+It is a key press, not a turn, and well inside what a person waits for. The
+merged binary grew 4,695 bytes (12,223 to 16,918): 1.7 KB of routines, 1.5 KB
+of help text, 0.6 KB of tables, 0.4 KB of buffers, and the editor's two keys.
+
+**What only an Agon can say.** MOS's own `mos_EDITLINE` reads Tab as 0x09 and
+cursor up as 0x0B (and left as 0x08, which this editor already took for a
+backspace), and `mos_getkey` is assumed to hand a program the same codes.
+Nobody has run this on a card: the emulator types what it is told to, so
+whether those two codes arrive is the one thing it cannot confirm.
+
 ## What it does not do yet
 
 A corpus person the world does not hold - not on this ring, not in the
