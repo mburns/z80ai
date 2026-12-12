@@ -206,6 +206,10 @@ def _alive(db: sqlite3.Connection, name: str) -> bool:
     this is only "alive" there and every case it made is unchanged; under 2 a
     child has none, and a neighbour's four-year-old stops turning up as the
     killer - which, over 100 seeds, it did eight times.
+
+    Under 3 a retiree keeps the trade on the record, so is admitted here: a
+    retired spouse or neighbour is as able to poison a cup as anybody. Only
+    the colleague tier leaves them out, in `_circle`.
     """
     row = db.execute("SELECT died, occupation FROM person WHERE source = ? "
                      "AND name = ?", (schema.SOURCE, name)).fetchone()
@@ -241,9 +245,13 @@ def _circle(db: sqlite3.Connection, rng: Random, victim: str,
     add([r for (r,) in db.execute(
         "SELECT neighbour FROM neighbour WHERE source = ? AND person = ?",
         (schema.SOURCE, victim))], "neighbour", 2)
+    # Not the retired, who keep a department and shift on the record but
+    # have not worked one since; only version 3 retires anybody.
     add([r for (r,) in db.execute(
-        "SELECT name FROM person WHERE source = ? AND department = ? "
-        "AND shift = ? AND died IS NULL ORDER BY name",
+        "SELECT name FROM person p WHERE source = ? AND department = ? "
+        "AND shift = ? AND died IS NULL AND NOT EXISTS (SELECT 1 FROM fact f "
+        "WHERE f.source = p.source AND f.subject = p.name "
+        "AND f.property = 'retired') ORDER BY name",
         (schema.SOURCE, department, shift))], "colleague", 2)
     add([r for (r,) in db.execute(
         "SELECT committee_mate FROM committee_mate WHERE source = ? "
@@ -562,12 +570,66 @@ def baseline(db: sqlite3.Connection, seeds: int) -> str:
             f"a guess, against 1 in {statistics.mean(sizes):.0f}")
 
 
+def motive_report(db: sqlite3.Connection, seeds: int) -> str:
+    """Over `seeds` cases: does the event log give anybody a motive?
+
+    Issue #126's question, as a count: suspects in the circle who were
+    named in an event with the victim. The rest says why the answer is what
+    it is - how old the victims are, whether they are in the log at all,
+    how long ago, and whether the suspects are. Only version 3 has a log;
+    the others report none.
+    """
+    has_log = db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
+                         "AND name = 'participant'").fetchone()[0]
+    if not has_log or not db.execute("SELECT COUNT(*) FROM participant").fetchone()[0]:
+        return "no event log in this corpus (only --demography 3 has one)"
+    rows: list[tuple[int, int, int, int | None, float, int]] = []
+    for seed in range(seeds):
+        try:
+            case = generate(db, seed)
+        except Unfair:
+            continue
+        names = {s.name for s in case.circle}
+        shared = {p for (p,) in db.execute(
+            "SELECT DISTINCT b.person FROM participant a JOIN participant b "
+            "ON b.source = a.source AND b.event = a.event AND b.person <> a.person "
+            "WHERE a.source = ? AND a.person = ?", (schema.SOURCE, case.victim))}
+        events, last = db.execute(
+            "SELECT COUNT(*), MAX(e.year) FROM participant x JOIN event e "
+            "ON e.source = x.source AND e.id = x.event WHERE x.source = ? "
+            "AND x.person = ?", (schema.SOURCE, case.victim)).fetchone()
+        born, died = db.execute("SELECT born, died FROM person WHERE source = ? "
+                                "AND name = ?", (schema.SOURCE, case.victim)).fetchone()
+        named = sum(db.execute("SELECT COUNT(*) FROM participant WHERE source = ? "
+                               "AND person = ?", (schema.SOURCE, n)).fetchone()[0] > 0
+                    for n in names)
+        rows.append((len(names & shared), int(case.killer in shared), events,
+                     None if last is None else died - last, died - born, named))
+    if not rows:
+        return f"0 cases from {seeds} seeds"
+    gaps = [gap for *_, gap, _, _ in rows if gap is not None]
+    return (f"{len(rows)} cases from {seeds} seeds\n"
+            f"  suspects named in an event with the victim: "
+            f"{statistics.mean(r[0] for r in rows):.2f} a case, in "
+            f"{sum(r[0] > 0 for r in rows)} cases; the killer {sum(r[1] for r in rows)} "
+            f"times\n"
+            f"  victims {statistics.mean(r[4] for r in rows):.1f} years old on "
+            f"average; {sum(r[2] > 0 for r in rows)} named in any event, the "
+            f"latest a median {statistics.median(gaps) if gaps else 0:.0f} years "
+            f"before the death\n"
+            f"  suspects named in any event: "
+            f"{statistics.mean(r[5] for r in rows):.2f} a case")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument("--db", type=Path, default=DB_PATH)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seeds", type=int, default=0,
                     help="run this many seeds and print the baseline instead")
+    ap.add_argument("--motive-report", action="store_true",
+                    help="with --seeds: count the suspects who were named in "
+                         "an event with the victim (version 3 corpora)")
     ap.add_argument("-o", "--out", type=Path, help="write the eZ80 binary")
     ap.add_argument("--card", type=Path,
                     help="a card stem such as dist/SILO: carry the case on "
@@ -582,7 +644,8 @@ def main() -> int:
     db = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     try:
         if args.seeds:
-            print(baseline(db, args.seeds))
+            print(motive_report(db, args.seeds) if args.motive_report
+                  else baseline(db, args.seeds))
             return 0
         try:
             case = generate(db, args.seed)
