@@ -5,9 +5,10 @@ lie shapes a case is built in. This draws the rest: rings of households
 whose titles collide, `World.names` with doors and read-about flags, and
 answers in any number and order - gated on things picked up, setting
 flags that gate other answers, about any of the first seven names, to any
-thing shown - then random ways of asking and showing: by door word, by a
-name whole or in part, about the night, a name, a thing held or not, a
-door, a word nobody wrote; showing a thing carried or not, to a door, a
+thing shown, or to a motive word the world has - then random ways of asking
+and showing: by door word, by a name whole or in part, or by the word of a
+place that goes by its work, about the night, a motive, a name, a thing held
+or not, a door, a word nobody wrote; showing a thing carried or not, to a door, a
 name, a tie, nobody. Each reply is predicted by stepping the model and the
 device must say exactly that, `HEARD` and the flags carried along.
 
@@ -25,12 +26,16 @@ import buildif
 import libinterview
 import libworld
 from libhost import AgonHost
-from libworld import NONE, Answer, Door, Name, Room, Rule, Thing, World
+from libworld import NONE, Answer, Door, Name, Role, Room, Rule, Thing, World
 
 RING_1, LANDING, RING_2 = range(3)
 FIRST = ["Lisa", "Ann", "Kevin", "Dana", "Sean"]
 LAST = ["Morris", "Lee", "Ortiz", "Smith", "Ann"]
 THINGS = ["log", "roster", "note", "file"]
+#: Motive words a case would give (`cases.topic_words`), and the places that go by
+#: their work (`cases.ROLE_PLACES`) - one of them longer than a word the parser keeps.
+MOTIVES = ["POST", "WATER", "FLAT", "VOTE", "SECOND"]
+ROLES = ["ARCHIVE", "ARCHIVIST", "QUARTERMASTER", "DEPUTY", "GATE"]
 TEXTS = ["'I was on post,' says somebody.", "'Home all night.'",
          "They read it twice. 'A gate log says who, not why.'",
          "'We were neighbours.' " + "And that is all of it. " * 6,
@@ -58,13 +63,15 @@ def world(r: random.Random) -> World:
     things = [Thing(word, f"The {word}.", LANDING,
                     subject=r.choice([None, *(n.title for n in names), title(r)]))
               for word in r.sample(THINGS, r.randint(1, 4))]
+    words = r.sample(MOTIVES, r.randint(0, 3))
     answers: list[Answer] = []
     for who, name in enumerate(names):
         if name.door is None or r.random() < .2:
             continue
         for _ in range(r.randint(1, 6)):
             ask = r.choice([libworld.NIGHT, libworld.SHOWN,
-                            libworld.ABOUT + r.randrange(min(len(names), libworld.ABOUT_NAMES))])
+                            libworld.ABOUT + r.randrange(min(len(names), libworld.ABOUT_NAMES)),
+                            *(libworld.TOPIC + k for k in range(len(words)))])
             thing = r.randrange(len(things)) if ask == libworld.SHOWN else NONE
             gate = r.choice([NONE, NONE, *range(len(things)), 8, 9])
             sets = r.choice([NONE, 8, 9, 10])
@@ -81,6 +88,8 @@ def world(r: random.Random) -> World:
                      Room("Level 9", "The stair.", {"WEST": RING_1, "DOWN": RING_2}),
                      Room("Level 10, the ring", "More.", {"UP": LANDING})],
               things=things, doors=doors, names=names, interview=answers, flags=16,
+              interview_words=words,
+              roles=[Role(word, r.randrange(3)) for word in r.sample(ROLES, r.randint(0, 3))],
               rules=[Rule(when=[(libworld.C_HAVE, i)], then=[(libworld.A_SET, i, 0)])
                      for i in range(len(things))],
               start=LANDING)
@@ -94,13 +103,16 @@ def person(r: random.Random, w: World, here: int) -> str:
     doors = [d.name for d in w.doors if d.room == here] or ["1A"]
     t = r.choice([n.title for n in w.names] + [title(r)]).split()
     return r.choice([r.choice(doors).lower(), r.choice(doors), " ".join(t),
-                     f"{t[0]} {t[-1]}", t[-1], t[0].lower(), "zz", "the " + t[-1]])
+                     f"{t[0]} {t[-1]}", t[-1], t[0].lower(), "zz", "the " + t[-1],
+                     r.choice(ROLES).lower(), r.choice(ROLES).lower()])
 
 
 def topic(r: random.Random, w: World) -> str:
     t = r.choice([n.title for n in w.names]).split()
     return r.choice(["the night", "night", "THE NIGHT", " ".join(t), f"{t[0]} {t[-1]}",
-                     t[-1], r.choice(w.things).name, "qq", "two words", "1A"])
+                     t[-1], r.choice(w.things).name, "qq", "two words", "1A",
+                     f"the {r.choice([*w.interview_words, *MOTIVES]).lower()}",
+                     r.choice([*w.interview_words, "POST"])])
 
 
 def command(r: random.Random, w: World, here: int) -> str:

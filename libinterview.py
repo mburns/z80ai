@@ -44,8 +44,6 @@ from libworld import (
     ASKED_ALREADY,
     CARRIED,
     MAX_WORD_LEN,
-    NIGHT,
-    NIGHT_WORD,
     NOISE_WORDS,
     NONE,
     NOT_MINE,
@@ -163,6 +161,25 @@ def _nobody(word: str) -> str:
     return f"You do not know anybody called '{word}'."
 
 
+#: What `ASK <role>` says, in three pieces with the word in the gaps: nobody
+#: here is called that, and the place is a `GO TO` away. Not a person, so there
+#: is nobody to answer; `buildinterview` prints the same pieces.
+ROLE_ASK = ("No one here answers to '", "'. It is a place: GO TO ", ".")
+
+
+def role_ask(role: libworld.Role) -> str:
+    """What `ASK` says of a role, whole: `buildtravel`'s `ROLELINES`."""
+    first, second, third = ROLE_ASK
+    return f"{first}{role.word}{second}{role.word}{third}"
+
+
+def _nobody_to_ask(world: World, word: str) -> str:
+    """What `ASK <word>` says when it fits nobody: a role is a place, and
+    says which command goes there; any other word is nobody."""
+    role = world.role_asked(word.upper())
+    return _nobody(word) if role is None else role_ask(role)
+
+
 def reply(world: World, state: _State, command: str) -> Reply | None:
     """What `command` - an `ASK` or a `SHOW` - says, and the state after.
     None for an `ASK` this does not model: one of `World.people`, or a
@@ -183,7 +200,7 @@ def ask(world: World, state: _State, command: str) -> Reply:
         return Reply("Who do you want to ask?", state)
     door = None if libworld.names_level(command) else door_here(world, state.here, w2)
     if door is None:
-        door, title = _who_door(world, state, command, 0, _nobody(w2))
+        door, title = _who_door(world, state, command, 0, _nobody_to_ask(world, w2))
         if isinstance(title, Reply):
             # `ask morris rice`: two words, no ABOUT, fitting nobody, is a
             # person and a topic run together - the form, and not a turn.
@@ -204,8 +221,9 @@ def ask(world: World, state: _State, command: str) -> Reply:
     who = interviewee(world, title)
     if not w3:
         return Reply("What do you want to ask about?", state)
-    if who is not None and w3 == NIGHT_WORD:
-        row = answer_row(world, state.flags, who, NIGHT)
+    asked = world.interview_ask(w3)
+    if who is not None and asked is not None:
+        row = answer_row(world, state.flags, who, asked)
         if row is not None:
             return say(world, state, row)
     thing = noun(world, w3)

@@ -13,7 +13,7 @@ by an assembly routine: a table, a prefix, a counter.
 
 ## Fair play is the sources
 
-Every candidate comes from one of nine sources, and a source offers only what the
+Every candidate comes from one of eleven sources, and a source offers only what the
 player can already see or has already been told:
 
     DOORW    the marks on the doors of this room
@@ -25,8 +25,12 @@ player can already see or has already been told:
     NIGHT    the word an interview answers to
     VERB     the words of the game
     PEOPLE   people of the world standing in this room
+    ROLE     the words a place goes by (`World.roles`), which `GO TO` takes
+    TOPIC    the motives the Judicial file names, once it is held
 
-Nothing here reads the casebook, the culprit or a flag that is not `knows`'s.
+Nothing here reads the casebook, the culprit or a flag that is not `knows`'s,
+but one: a motive is offered as a word to ask about once the file that prints
+it is held (`World.known_by`).
 A name whose door is in this room is the household beside it; a name the player
 has read about is offered once a document naming them is held, which is the rule
 `KNOCK <surname>` already answers to. The circle is never listed as a circle.
@@ -49,7 +53,7 @@ from libagon import AGON_CR, AGON_TAB, AGON_UP
 from libworld import CARRIED, World
 
 #: Where a candidate comes from. The ids are what the device's lists hold.
-DOORW, HOUSE, NAMES, PLACE, DOC, HERE, NIGHT, VERB, PEOPLE = range(9)
+DOORW, HOUSE, NAMES, PLACE, DOC, HERE, NIGHT, VERB, PEOPLE, ROLE, TOPIC = range(11)
 #: Ends a list of sources.
 END = 0xFF
 
@@ -62,8 +66,8 @@ NAME_SOURCES = (DOORW, HOUSE, NAMES)
 #: `ASK 1000A ABOUT THE NIGHT` and `ASK 1000A ABOUT LISA MORRIS` have.
 CONTEXTS: tuple[tuple[tuple[str, ...], tuple[int, ...], tuple[int, ...]], ...] = (
     (("KNOCK", "ACCUSE"), NAME_SOURCES, NAME_SOURCES),
-    (("ASK", "TALK"), (*NAME_SOURCES, PEOPLE), (NIGHT, HOUSE, NAMES, PEOPLE)),
-    (("GO",), (PLACE, DOORW), (PLACE, DOORW)),
+    (("ASK", "TALK"), (*NAME_SOURCES, PEOPLE), (NIGHT, TOPIC, HOUSE, NAMES, PEOPLE)),
+    (("GO",), (PLACE, ROLE, DOORW), (PLACE, ROLE, DOORW)),
     (("SHOW",), (DOC,), NAME_SOURCES),
     (("TAKE", "GET"), (HERE,), (HERE,)),
     (("DROP", "PUT"), (DOC,), (DOC,)),
@@ -128,7 +132,8 @@ def usable(world: World, source: int) -> bool:
         DOORW: bool(world.doors), HOUSE: bool(world.doors), NAMES: bool(world.names),
         PLACE: bool(world.rooms), DOC: bool(world.things), HERE: bool(world.things),
         NIGHT: bool(getattr(world, "interview", False)), VERB: True,
-        PEOPLE: bool(world.people),
+        PEOPLE: bool(world.people), ROLE: bool(world.roles),
+        TOPIC: bool(world.interview_words) and world.known_by is not None,
     }[source]
 
 
@@ -177,6 +182,11 @@ def candidates(world: World, scene: Scene, source: int,
         out = [t.name for i, t in enumerate(world.things) if scene.where[i] == here]
     elif source == NIGHT:
         out = [libworld.NIGHT_WORD]
+    elif source == ROLE:
+        out = [r.word for r in world.roles]
+    elif source == TOPIC:
+        if world.known_by is not None and flags[world.known_by]:
+            out = list(world.interview_words)
     elif source == VERB:
         out = verbs(verb_words)
     elif source == PEOPLE:
@@ -441,5 +451,10 @@ def help_topics(world: World, verb_words: set[str]) -> list[tuple[tuple[str, ...
     for words, text in HELP:
         have = tuple(w for w in words if w in verb_words)
         if have:
-            out.append((have, text.format(door=EXAMPLE_DOOR, thing=EXAMPLE_THING, place=place)))
+            text = text.format(door=EXAMPLE_DOOR, thing=EXAMPLE_THING, place=place)
+            if "GO" in words and world.roles:
+                text += f" Some places go by their work: {', '.join(r.word for r in world.roles)}."
+            if "ASK" in words and world.interview_words:
+                text += " Once you have read what Judicial wrote, ASK about a motive in it."
+            out.append((have, text))
     return out

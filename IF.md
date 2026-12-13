@@ -1783,6 +1783,55 @@ carry, and is the next piece of #145. A person with no line for a question
 shrugs in the standalone game, where the merged binary asks the card.
 `ASK` of a `Person` in an authored world is unchanged: their dialogue has
 no memory.
+
+### A motive is a topic, a role is a place, a dead man is asked once
+
+The file says where the documents are kept (#175), and three things were
+missing from what a player could do with it.
+
+```
+> go to archivist
+Judicial ...
+> ask 830a about the post
+'The post? That is not in the Judicial file against my name.' says Debbie Q.
+Arnold.
+> ask 800a about the second room
+'The second room? It is in the Judicial file against my name. We shared a
+flat.' says Kimberly I. Wright.
+> ask tony mcknight about the night
+Tony R. Mcknight is dead; ask their household.
+```
+
+**Motives are topics.** The few words the casebook gives a motive (`the post`,
+`the water dispute`, `the second room`; in a version 3 corpus the event the file
+cites) become words an interview answers to, `World.interview_words`, one
+`IV_WORDS` entry each beside `NIGHT`. An answer is fixed by two things the
+file prints: whether it ties this person to that motive - then their relation
+to the victim, said as it is at the door - or not, and whether the file has
+been picked up, before which everybody shrugs the same way. Nothing in it is
+the killer's, so `cases._check_interview` holds the killer's masked answer to
+an innocent's *for the same motive and the same tie*, over every seed
+(`tests/test_places_by_role.py` reads the tie off the file's own text). A
+topic is not a bit of `HEARD`: asked twice it says the same again, and a
+topic word that is a document's, `NIGHT` or another's is not made one.
+
+**Roles are places.** `GO TO ARCHIVE` or `ARCHIVIST` is Judicial,
+`QUARTERMASTER` Supply, `DEPUTY` the Sheriff's Office, and `GATE` is IT, where
+the gate log is kept - and, once the log is held, the level the log names
+(`Role.flag`). A role is one word tried after a room's name and a door's mark
+and before a person (`libtravel.destination`), so it is never a tie and it
+cannot take a name's place. `ASK <role>` is a turn that says no one answers to
+the word and what to type (`ROLELINES`); `ASK QUARTERMASTER` fits the twelve
+letters a word keeps. There is no person at the archive or the quartermaster's
+in a standalone case, so there is nobody to send the question to.
+
+**The victim.** The one row the victim has is the night: asked about it, they
+are dead, and the household is the one to ask. Their household's own answers
+are the circle's, as ever.
+
+None of it is overlay: the words, roles and lines are image, and
+`tests/test_places_by_role.py` holds `overlay_bytes` to what it was. Tab
+offers a role after `GO TO`, and a motive after `ABOUT` once the file is held.
 ## The clock, said aloud
 
 ```
@@ -1898,8 +1947,9 @@ beside a door and no paper held says a name.
 **What a Tab draws on** is the words typed before the one begun. After no
 word, the verbs. After `KNOCK` or `ACCUSE`, the door marks of this ring, the
 households beside them and the names the player knows. After `ASK <x> ABOUT`,
-`NIGHT` (an interview's word), households and known names; after `GO TO`,
-every room, which `GO TO` resolves without being told anything; after `SHOW`,
+`NIGHT` (an interview's word), the motives the Judicial file names once it is
+held, households and known names; after `GO TO`, every room, which `GO TO`
+resolves without being told anything, and the roles (`ARCHIVE`, `GATE`); after `SHOW`,
 what is carried, and after `SHOW <x> TO` a person; after `TAKE` and `DROP` and
 `EXAMINE`, what is lying here and what is carried. The table is
 `libcomplete.CONTEXTS`; a verb a build has not got - `TIME` and `WAIT` are

@@ -38,7 +38,7 @@ import libworld
 from libcomplete import Editor, Scene
 from libez80 import EZ80Builder
 from libhost import AGON_HALT, AGON_PEEK, AGON_TAB_KEY, AGON_UP_KEY, AgonHost
-from libworld import CARRIED, Door, Name, Person, Room, Rule, Thing, World
+from libworld import CARRIED, NONE, Door, Name, Person, Role, Room, Rule, Thing, World
 from test_casebook import SHAPES, db, flags_for, held_flags, shapes  # noqa: F401
 
 TAB, UP = AGON_TAB_KEY, AGON_UP_KEY
@@ -551,7 +551,9 @@ FIRST = ["Lisa", "Lis", "Ann", "Anne", "Kevin", "Mary-Jane", "Zoë", "Sean", "Da
 LAST = ["Morris", "Morrison", "Lee", "O'Brien", "Ortiz", "Ann", "Kevin", "Smith"]
 PAPERS = ["notice", "roster", "file", "log", "note1", "note2", "key"]
 PLACES = ["Level 1", "Level 10", "Level 107", "Cafeteria", "Clinic", "Cistern", "Level 9, the ring"]
-VERB_TYPOS = ["kn", "know", "ac", "go", "go to", "ta", "tak", "dr", "ex", "x", "sho", "show",
+ROLE_WORDS = ["ARCHIVE", "ARCHIVIST", "QUARTERMASTER", "DEPUTY", "GATE"]
+MOTIVE_WORDS = ["POST", "WATER", "FLAT", "VOTE", "SECOND", "POSTAL"]
+VERB_TYPOS = ["kn","know", "ac", "go", "go to", "ta", "tak", "dr", "ex", "x", "sho", "show",
               "as", "ask", "talk", "he", "help", "us", "co", "con", "i", "w", "wh", "?"]
 
 
@@ -587,7 +589,14 @@ def random_world(r: random.Random) -> World:
               for w in r.sample(PAPERS, r.randint(0, 5))]
     people = [Person(w, "Standing.", r.randrange(5), "Nothing.")
               for w in r.sample(["deputy", "clerk", "porter"], r.randint(0, 2))]
+    # Places by their work, and the motives a file names: the words a Tab offers
+    # after `GO TO`, and after `ABOUT` once the flag that reads the file is set.
+    roles = [Role(w, r.randrange(5), *r.choice([(NONE, NONE), (r.randrange(8), r.randrange(5))]))
+             for w in r.sample(ROLE_WORDS, r.randint(0, 3))]
+    words = r.sample(MOTIVE_WORDS, r.randint(0, 3))
     world = World(rooms=rooms, things=things, doors=doors, names=names, people=people,
+                  roles=roles, interview_words=words,
+                  known_by=r.randrange(8) if words and r.random() < .8 else None,
                   flags=8, start=1)
     world.check()
     return world
@@ -613,6 +622,7 @@ def random_keys(r: random.Random, world: World, scene: Scene) -> str:
     pool = ([d.name for d in world.doors] + [d.subject or "x" for d in world.doors]
             + [n.title for n in world.names] + [t.name for t in world.things]
             + [room.name for room in world.rooms] + [p.name for p in world.people]
+            + [r.word for r in world.roles] + world.interview_words
             + ["night", *libcomplete.VERBS])
     if r.random() < .6:
         keys = r.choice(TAKING)

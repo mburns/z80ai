@@ -47,6 +47,8 @@ from libcomplete import (
     NIGHT,
     PEOPLE,
     PLACE,
+    ROLE,
+    TOPIC,
     VERB,
 )
 from libez80 import EZ80Builder
@@ -102,6 +104,9 @@ def emit_tables(b: EZ80Builder, world: World, verb_words: set[str]) -> None:
     for i, (_, sources) in enumerate(libcomplete.SECTIONS):
         b.label(f"CPL_SEC{i}")
         b.db(*(s for s in sources if libcomplete.usable(world, s)), libcomplete.END)
+
+    if libcomplete.usable(world, TOPIC):
+        _word_table(b, "CP_TOPW", [(w, i) for i, w in enumerate(world.interview_words)])
 
     b.label("CP_VERBS")
     for verb in libcomplete.verbs(verb_words):
@@ -501,13 +506,14 @@ def _emit_sources(b: EZ80Builder, world: World) -> None:
     with carry clear, or carry set when it has no more. A source the world has
     nothing for is not emitted, and no list names it (`libcomplete.usable`)."""
     things, names, rooms = len(world.things), len(world.names), len(world.rooms)
-    live = {s: libcomplete.usable(world, s) for s in range(9)}
+    live = {s: libcomplete.usable(world, s) for s in range(11)}
 
     b.label("CP_SRCRUN")
     b.ld_a_mem_label("CP_SRC")
     for source, label in ((DOORW, "CS_DOORW"), (HOUSE, "CS_HOUSE"), (NAMES, "CS_NAMES"),
                           (PLACE, "CS_PLACE"), (DOC, "CS_DOC"), (HERE, "CS_HERE"),
-                          (NIGHT, "CS_NIGHT"), (VERB, "CS_VERB"), (PEOPLE, "CS_PEOPLE")):
+                          (NIGHT, "CS_NIGHT"), (VERB, "CS_VERB"), (PEOPLE, "CS_PEOPLE"),
+                          (ROLE, "CS_ROLE"), (TOPIC, "CS_TOPIC")):
         if live[source]:
             b.cp_n(source)
             b.jp_z(label)
@@ -735,6 +741,41 @@ def _emit_sources(b: EZ80Builder, world: World) -> None:
         b.ld_b_a()
         b.inc_hl()
         b.call("CP_COPYN")
+        b.or_a()
+        b.ret()
+
+    for source, label, table in ((ROLE, "CS_ROLE", "ROLEW"), (TOPIC, "CS_TOPIC", "CP_TOPW")):
+        if not live[source]:
+            continue
+        # A word table, one entry a call - length, letters, an id - the way the
+        # door marks are walked: `ROLEW`, which `GO TO` reads, and `CP_TOPW`,
+        # the motives the Judicial file names, offered once its flag is set.
+        b.label(label)
+        if source == TOPIC:
+            b.ld_hl_label("FLAGS")
+            b.ld_de_nn(world.known_by or 0)
+            b.add_hl_de()
+            b.ld_a_hl()
+            b.or_a()
+            b.jp_z("CS_EXH")
+        b.ld_a_mem_label("CP_IDX")
+        b.or_a()
+        b.jr_nz(f"{label}_C")
+        b.ld_hl_label(table)
+        b.jr(f"{label}_E")
+        b.label(f"{label}_C")
+        b.ld_hl_mem_label("CP_PTR")
+        b.label(f"{label}_E")
+        b.ld_a_n(1)
+        b.ld_mem_label_a("CP_IDX")
+        b.ld_a_hl()
+        b.or_a()
+        b.jp_z("CS_EXH")
+        b.ld_b_a()
+        b.inc_hl()
+        b.call("CP_COPYN")
+        b.inc_hl()                   # the id
+        b.ld_mem_label_hl("CP_PTR")
         b.or_a()
         b.ret()
 

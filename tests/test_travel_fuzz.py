@@ -9,7 +9,8 @@ deadline, a flag set on entering a landing, a print on one landing only
 during one shift, and a trap that sends the player back to the top once
 that flag is set. Places are named every way: a level that exists or does
 not, `level` alone, a department whole or by one word, a ring, a door mark,
-a person whole or by surname, a direction with and without `TO`, junk.
+a place by its work (a role, which a flag may move), a person whole or by
+surname, a direction with and without `TO`, junk.
 
 Each command's whole reply is predicted from the model - `libtravel` for a
 journey, `World._settle` for every rule pass and what it printed, in order
@@ -33,8 +34,10 @@ import buildtravel
 import libtravel
 import libworld
 from libhost import AgonHost
-from libworld import CARRIED, Door, Name, Room, Rule, Thing, World, _State
+from libworld import CARRIED, NONE, Door, Name, Role, Room, Rule, Thing, World, _State
 
+#: Words places go by in the fuzz, one longer than the twelve a verb's word keeps.
+ROLE_WORDS = ["ARCHIVE", "GATE", "DEPUTY", "QUARTERMASTER", "WARDEN"]
 DEPARTMENTS = ["Judicial", "IT", "Cafeteria", "Sheriff's Office", "Hydroponics",
                "Supply"]
 MARKS = ["1000A", "600A", "630B", "100C", "700B"]
@@ -82,8 +85,13 @@ def world(r: random.Random, depth: int | None = None) -> World:
     def landing() -> int:
         return r.randrange(1, depth)
 
+    # Places by what they are for: some move once the notice is read, and one
+    # is longer than the twelve letters a verb's word keeps.
+    roles = [Role(word, r.randrange(len(rooms)),
+                  *r.choice([(NONE, NONE), (F_READ, r.randrange(len(rooms)))]))
+             for word in r.sample(ROLE_WORDS, r.randint(0, 3))]
     w = World(rooms=rooms, things=[Thing("notice", "A notice.", 0)], doors=doors,
-              names=names, messages=[BELL, SIREN], sightings=r.random() < .7,
+              names=names, roles=roles, messages=[BELL, SIREN], sightings=r.random() < .7,
               rules=[Rule(when=[(libworld.C_HAVE, 0)],
                           then=[(libworld.A_SET, F_READ, 0)]),
                      Rule(when=[(libworld.C_TURN, r.randint(2, 90))],
@@ -108,7 +116,9 @@ def phrase(r: random.Random, w: World) -> str:
                f"level {depth + 1}", "level", "ring", "the ring",
                r.choice(rooms), r.choice(rooms), r.choice(rooms),
                r.choice(DEPARTMENTS).split()[0].lower(), r.choice(MARKS).lower(),
-               r.choice(["down", "up", "north", "d"]), "zz qq", "morris"]
+               r.choice(["down", "up", "north", "d"]), "zz qq", "morris",
+               r.choice(ROLE_WORDS).lower(), r.choice(ROLE_WORDS).lower()]
+    choices += [role.word.lower() for role in w.roles] * 2
     if titles:
         title = r.choice(titles).split()
         choices += [" ".join(title), title[-1], f"{title[0]} {title[-1]}",

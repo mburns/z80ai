@@ -26,7 +26,17 @@ import buildwho
 import libinterview
 import libworld
 from libez80 import EZ80Builder
-from libworld import ABOUT, CARRIED, MAX_WORD_LEN, NIGHT, NIGHT_WORD, NONE, SHOWN, World
+from libworld import (
+    ABOUT,
+    CARRIED,
+    MAX_WORD_LEN,
+    NIGHT,
+    NIGHT_WORD,
+    NONE,
+    SHOWN,
+    TOPIC,
+    World,
+)
 
 #: An `IV_TAB` row: who, question, thing, gate, sets, text.
 ROW = 1 + 1 + 1 + 1 + 1 + 3
@@ -76,9 +86,11 @@ def emit_tables(b: EZ80Builder, world: World) -> None:
         b.ascii(text)
         b.db(0)
     b.label("IV_WORDS")
-    b.db(len(NIGHT_WORD))
-    b.ascii(NIGHT_WORD)
-    b.db(NIGHT)
+    for word, ask in ((NIGHT_WORD, NIGHT), *((w, TOPIC + k) for k, w in
+                                              enumerate(world.interview_words))):
+        b.db(len(word))
+        b.ascii(word)
+        b.db(ask)
     b.db(0)
     for label, text in MESSAGES.items():
         b.label(label)
