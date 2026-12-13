@@ -57,6 +57,7 @@ import relationpaths
 from schema import SOURCE
 
 import buildwikisearch
+import libcompose
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Callable
@@ -265,7 +266,10 @@ def main() -> None:
         argv += ["--climb-limit", str(args.climb_limit)]
     # Dwelling leads are the title and a section lookup, so the card stores
     # a marker and the device writes the sentence (issue #169).
-    buildwikisearch.main(argv, compose=generate.compose_spec())
+    compose = generate.compose_spec()
+    buildwikisearch.main(argv, compose=compose)
+    with (args.out / args.stem).with_suffix(".DAT").open("rb") as dat:
+        libcompose.check_same_spec(compose, libcompose.read_trailer(dat))
 
     if args.case is not None:
         # Step five, when asked: the case on the card. A second binary over

@@ -36,8 +36,8 @@ from typing import BinaryIO
 
 import libdoors
 
-__all__ = ["DWELLING", "FIRST_MARKER", "LAST_MARKER", "Slot", "Spec", "expand",
-           "marker", "read_trailer", "render", "templates", "trailer"]
+__all__ = ["DWELLING", "FIRST_MARKER", "LAST_MARKER", "Slot", "Spec", "check_same_spec",
+           "expand", "marker", "read_trailer", "render", "templates", "trailer"]
 
 #: Template ids. A stored lead is exactly one of these bytes, which is why a
 #: real lead may not start with one: see `marker`.
@@ -139,12 +139,16 @@ def check_unambiguous(leads: list[str]) -> None:
 # --- the spec on the card ------------------------------------------------------
 
 TRAILER_MAGIC = b"CMPS"
+#: Bumped when the layout below changes. A reader that does not know the
+#: version refuses the card rather than reading the lead of every article wrong.
+TRAILER_VERSION = 1
 
 
 def trailer(spec: Spec) -> bytes:
-    """The spec as it follows the last article: magic, silo, sections, and the
-    length of all that at the very end so a reader can find it from the back."""
-    body = TRAILER_MAGIC + struct.pack("<HB", spec.silo, len(spec.sections))
+    """The spec as it follows the last article: magic, version, silo, sections,
+    and the length of all that at the very end so a reader can find it from
+    the back."""
+    body = TRAILER_MAGIC + struct.pack("<BHB", TRAILER_VERSION, spec.silo, len(spec.sections))
     for name, low, high in spec.sections:
         raw = name.encode("utf-8")
         body += struct.pack("<HHB", low, high, len(raw)) + raw
@@ -152,20 +156,25 @@ def trailer(spec: Spec) -> bytes:
 
 
 def read_trailer(handle: BinaryIO) -> Spec | None:
-    """The spec at the end of a WIKI.DAT, or None for a card without one."""
+    """The spec at the end of a WIKI.DAT, or None for a card without one.
+    Raises `ValueError` for a trailer of another version."""
     end = handle.seek(0, 2)
     if end < 2:
         return None
     handle.seek(end - 2)
     size = struct.unpack("<H", handle.read(2))[0]
-    if size < len(TRAILER_MAGIC) + 3 or size + 2 > end:
+    if size < len(TRAILER_MAGIC) + 4 or size + 2 > end:
         return None
     handle.seek(end - 2 - size)
     body = handle.read(size)
     if not body.startswith(TRAILER_MAGIC):
         return None
-    silo, count = struct.unpack_from("<HB", body, len(TRAILER_MAGIC))
-    at = len(TRAILER_MAGIC) + 3
+    version = body[len(TRAILER_MAGIC)]
+    if version != TRAILER_VERSION:
+        raise ValueError(f"WIKI.DAT's compose trailer is version {version}, and this "
+                         f"reader only knows version {TRAILER_VERSION}")
+    silo, count = struct.unpack_from("<HB", body, len(TRAILER_MAGIC) + 1)
+    at = len(TRAILER_MAGIC) + 4
     sections = []
     for _ in range(count):
         low, high, length = struct.unpack_from("<HHB", body, at)
@@ -173,3 +182,13 @@ def read_trailer(handle: BinaryIO) -> Spec | None:
         sections.append((body[at:at + length].decode("utf-8"), low, high))
         at += length
     return Spec(silo, tuple(sections))
+
+
+def check_same_spec(binary: Spec | None, trailer_spec: Spec | None) -> None:
+    """Refuse a card whose binary was built to compose differently from the
+    WIKI.DAT it reads: a lead would be written from the wrong silo or sections,
+    and nothing would fail. Both are named so the mismatch can be read off the
+    message."""
+    if binary != trailer_spec:
+        raise ValueError(f"the binary was built with compose spec {binary!r}, but "
+                         f"WIKI.DAT's trailer holds {trailer_spec!r}")

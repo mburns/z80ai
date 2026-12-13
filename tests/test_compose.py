@@ -102,6 +102,39 @@ def test_a_text_file_without_the_spec_reads_as_none():
     assert libcompose.read_trailer(io.BytesIO(b"packed text, ending in a NUL\x00")) is None
 
 
+def test_the_trailer_starts_with_its_magic_and_version_one():
+    assert libcompose.trailer(SPEC)[:5] == b"CMPS\x01"
+
+
+def test_a_trailer_of_another_version_is_refused_with_a_clear_error():
+    version_two = b"packed text" + b"CMPS\x02" + libcompose.trailer(SPEC)[5:]
+    with pytest.raises(ValueError, match="version 2, and this reader only knows version 1"):
+        libcompose.read_trailer(io.BytesIO(version_two))
+
+
+def card_trailer(folder: Path) -> libcompose.Spec | None:
+    with (folder / "WIKI.DAT").open("rb") as dat:
+        return libcompose.read_trailer(dat)
+
+
+def test_a_binary_built_for_another_silo_than_the_card_is_refused_naming_both(cards):
+    _, folders = cards
+    other_silo = libcompose.Spec(19, SPEC.sections)
+    with pytest.raises(ValueError, match=r"silo=19.*silo=18"):
+        libcompose.check_same_spec(other_silo, card_trailer(folders["composed"]))
+
+
+def test_a_binary_built_without_compose_is_refused_for_a_card_that_composes(cards):
+    _, folders = cards
+    with pytest.raises(ValueError, match=r"compose spec None, but WIKI.DAT"):
+        libcompose.check_same_spec(None, card_trailer(folders["composed"]))
+
+
+def test_a_binary_and_card_with_the_same_spec_pass(cards):
+    _, folders = cards
+    libcompose.check_same_spec(SPEC, card_trailer(folders["composed"]))
+
+
 # --- the card ----------------------------------------------------------------------
 
 
