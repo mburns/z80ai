@@ -34,6 +34,7 @@ measured that a card holds far more of it than anybody will write.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import NamedTuple, TypeVar
 
@@ -356,10 +357,16 @@ class Answer:
 
 class Who(NamedTuple):
     """A typed name resolved: the title, and their door (index into
-    `World.doors`) or None."""
+    `World.doors`) or None.
+
+    An address (`addr`) is a door and not a person: its title is the
+    household if the door is on the player's ring and empty otherwise, since
+    saying who lives behind a door from another floor is not an address's
+    to tell."""
 
     title: str
     door: int | None
+    addr: bool = False
 
 
 def name_words(text: str) -> list[str]:
@@ -388,17 +395,28 @@ def match_name(title: str, typed: str) -> int:
 AFTER_THING = 2
 
 
-def phrase_of(line: str, part: int) -> str:
-    """The name a command holds, normalised: everything after the verb up
-    to `ABOUT` (part 0), or after it (part 1), or after the first word
-    that is not noise (`AFTER_THING`). Leading noise words are dropped -
-    `GO TO MORRIS`, `ASK THE MORRIS` - and the rest kept, since a middle
-    initial can be `A`. `WHO_PHRASE` on the device."""
-    kept: list[str] = []
+#: What a name typed as a possessive of a door ends in: `ERIC MORRIS'S DOOR`
+#: is `ERIC MORRIS`, and the door is the one their name is beside.
+POSSESSIVE_DOOR = "'S DOOR"
+
+
+def phrase_span(line: str, part: int, verbed: bool = True
+                ) -> tuple[str, tuple[int, int]]:
+    """`phrase_of`'s words, upper-cased and not yet normalised, and where
+    they start and end in `line` - the span a tie's answer is written over.
+    `verbed` is whether the first word is a verb, which is dropped; an
+    answer to a tie has none."""
+    kept: list[tuple[str, int, int]] = []
     current = 0
     # On 0x20 alone, as the device splits: a tab or a non-breaking space is
     # part of a word, and normalising then drops it.
-    for word in [w.upper() for w in line.split(" ") if w][1:]:
+    start = 0
+    words = []
+    for word in line.split(" "):
+        if word:
+            words.append((word.upper(), start, start + len(word)))
+        start += len(word) + 1
+    for word, first, last in words[1:] if verbed else words:
         if word == "ABOUT":
             if current == 0:
                 current = 1
@@ -412,8 +430,66 @@ def phrase_of(line: str, part: int) -> str:
             current = AFTER_THING        # the thing, which is not the name
             continue
         if current == part:
-            kept.append(word)
-    return libnames.normalize(" ".join(kept))
+            kept.append((word, first, last))
+    text = " ".join(word for word, _, _ in kept)
+    if len(text) > len(POSSESSIVE_DOOR) and text.endswith(POSSESSIVE_DOOR):
+        text = text[:-len(POSSESSIVE_DOOR)]
+    return text, (kept[0][1], kept[-1][2]) if kept else (0, 0)
+
+
+def phrase_of(line: str, part: int, verbed: bool = True) -> str:
+    """The name a command holds, normalised: everything after the verb up
+    to `ABOUT` (part 0), or after it (part 1), or after the first word
+    that is not noise (`AFTER_THING`). Leading noise words are dropped -
+    `GO TO MORRIS`, `ASK THE MORRIS` - and the rest kept, since a middle
+    initial can be `A`. A trailing `'S DOOR` is dropped. `WHO_PHRASE` on
+    the device."""
+    return libnames.normalize(phrase_span(line, part, verbed)[0])
+
+
+def names_level(line: str) -> bool:
+    """Whether the line says `ON LEVEL`, as two words one after the other.
+    `430A ON LEVEL 47` begins with a mark this ring may have a door for, and
+    it is the address that is meant, so a verb does not find its door by the
+    first word then. `AD_ONLEVEL` on the device."""
+    return " ON LEVEL " in " " + " ".join(w.upper() for w in line.split(" ") if w) + " "
+
+
+_RING_LEVEL = re.compile(r"Level (\d+)(?![0-9A-Za-z])")
+
+
+def ring_level(name: str) -> str | None:
+    """The digits after `Level ` that a ring's name begins with, as written
+    - a level is compared as text, so `47` is not `047` - or None for a room
+    that is not named for a level. What an address's level is held to."""
+    found = _RING_LEVEL.match(name)
+    return found.group(1) if found else None
+
+
+def address_forms(typed: str) -> list[tuple[str | None, str]]:
+    """The ways a normalised phrase can be an address, as (level, mark) in
+    the order they are tried, a level being None for `this ring`:
+
+        47 430 A   47 430A   LEVEL 47 430A     the mark after a level
+        430A ON LEVEL 47                       ... or before it
+        430 A                                  the words run together
+
+    A mark is the words after the level with the spaces taken out, which is
+    how `430 A` is `430A`. One word is never an address: `430A` is a door
+    mark, and `GO TO` and the verbs already read it as one. `AD_TRY` on the
+    device, held to this by `tests/test_names_fuzz.py`."""
+    words = name_words(typed)
+    if words[:1] == ["LEVEL"] and len(words) > 2:
+        words = words[1:]
+    if len(words) < 2:
+        return []
+    forms: list[tuple[str | None, str]] = []
+    if words[0].isdigit():
+        forms.append((words[0], "".join(words[1:])))
+    if len(words) >= 4 and words[-3:-1] == ["ON", "LEVEL"] and words[-1].isdigit():
+        forms.append((words[-1], "".join(words[:-3])))
+    forms.append((None, "".join(words)))
+    return forms
 
 
 def tie_question(typed: str, titles: list[str], count: int,
@@ -650,6 +726,12 @@ class World:
     #: transcript pinned byte for byte would grow a line at each. Costs one
     #: overlay byte, which records that the lesson was given.
     bells: bool = False
+    #: Whether the narrator says, the first time the player stands on a room
+    #: with doors on it, that a home is knocked on and not entered
+    #: (`libtime.RING_TEACHING`). The second bit of the overlay byte `bells`
+    #: costs, so it needs `bells`, and a world with no door has no room to
+    #: say it in.
+    ring_lesson: bool = False
     #: What `NOTES` and `SUSPECTS` can say, grouped by `Note.who` (see
     #: `Note`). Image: derived at build time from a case's clue table, and
     #: shown by the flags its documents set, so not in `stamp` either.
@@ -719,16 +801,42 @@ class World:
             return True
         return not name.flags or any(flags[f] for f in name.flags)
 
-    def resolve(self, typed: str, here: int,
-                flags: tuple[int, ...]) -> tuple[int, list[Who]]:
+    def address(self, typed: str, here: int) -> int | None:
+        """The door a typed address names, as an index into `doors`, or None.
+
+        `47 430 A` is the door marked `430A` on the room called `Level 47,
+        ...`; with no level it is a door of the room the player is in. The
+        first door found, rooms in the order `DOORTAB` lays them out. An
+        address says nothing the documents do not print: a door on any ring
+        is as findable as `GO TO 430A` already makes it.
+        """
+        for level, mark in address_forms(typed):
+            for index, door in sorted(enumerate(self.doors), key=lambda x: x[1].room):
+                if door.name.upper() != mark:
+                    continue
+                on = (door.room == here if level is None
+                      else ring_level(self.rooms[door.room].name) == level)
+                if on:
+                    return index
+        return None
+
+    def resolve(self, typed: str, here: int, flags: tuple[int, ...],
+                addresses: bool = True) -> tuple[int, list[Who]]:
         """Who a typed name means, standing in `here` with `flags` set: how
         many people it fits, and the first `MAX_TIE` of them.
 
-        The households on this room's doors come first, then `names`; a
+        An address (`47 430 A`) is one door, found before any name is. The
+        households on this room's doors come next, then `names`; a
         whole-name fit beats a one-word fit; one person found twice - on a
         door and in `names` - counts once. `WHO_FIND` on the device, and
         the order it lists a tie in.
         """
+        if addresses:
+            found = self.address(typed, here)
+            if found is not None:
+                door = self.doors[found]
+                title = (door.subject or "") if door.room == here else ""
+                return 1, [Who(title, found, True)]
         candidates: list[tuple[int, str, Who]] = []
         for index, door in enumerate(self.doors):
             if door.room == here and door.subject is not None:
@@ -749,6 +857,8 @@ class World:
         if who.door is None:
             return f"Nobody can tell you where {who.title} lives."
         door = self.doors[who.door]
+        if who.addr:
+            return f"{door.name.upper()} is on {self.rooms[door.room].name}."
         return (f"{who.title} lives at {door.name.upper()}, "
                 f"{self.rooms[door.room].name}.")
 
@@ -782,6 +892,9 @@ class World:
         self._check_shape()
         self._check_rules()
         self._check_impossible()
+        if self.ring_lesson and not (self.bells and self.doors):
+            raise ValueError("the ring lesson is a bit of the bell's byte, "
+                             "and is said at a door: it needs bells and doors")
 
     def _check_shape(self) -> None:
         if not self.rooms:

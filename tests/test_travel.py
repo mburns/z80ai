@@ -222,10 +222,22 @@ def test_one_word_that_fits_many_rooms_is_asked_back_and_not_a_turn():
 
 def test_a_door_mark_on_one_ring_goes_there_and_on_two_is_asked():
     world = stair_world()
-    out, _ = play(world, "go to 600a", "go to 1000a")
+    out, _ = play(world, "go to 1000a")
+    assert said(out, "Which 1000a: Level 38, the ring or Level 5, the ring?")
+    out, _ = play(world, "go to 600a")
     assert said(screen(out, "go to 600a"), "Level 38, the ring")
+
+
+def test_a_door_mark_on_this_ring_is_no_tie_but_is_said_to_be_here():
+    out, _ = play(stair_world(), "go to 600a", "go to 1000a", "go to dana ortiz",
+                  "go to dana p. ortiz's door", "go to level 38, the ring")
     assert said(screen(out, "go to 1000a"),
-                "Which 1000a: Level 38, the ring or Level 5, the ring?")
+                "Lisa V. Morris's door, 1000A, is here on the ring. KNOCK 1000A to call.")
+    assert said(screen(out, "go to dana ortiz"),
+                "Dana P. Ortiz's door, 600A, is here on the ring. KNOCK 600A to call.")
+    assert said(screen(out, "go to dana p. ortiz's door"),
+                "Dana P. Ortiz's door, 600A, is here on the ring. KNOCK 600A to call.")
+    assert said(screen(out, "go to level 38, the ring"), "You are already there.")
 
 
 def test_a_person_is_gone_to_at_their_door():

@@ -63,7 +63,7 @@ NAME_SOURCES = (DOORW, HOUSE, NAMES)
 CONTEXTS: tuple[tuple[tuple[str, ...], tuple[int, ...], tuple[int, ...]], ...] = (
     (("KNOCK", "ACCUSE"), NAME_SOURCES, NAME_SOURCES),
     (("ASK", "TALK"), (*NAME_SOURCES, PEOPLE), (NIGHT, HOUSE, NAMES, PEOPLE)),
-    (("GO",), (PLACE,), (PLACE,)),
+    (("GO",), (PLACE, DOORW), (PLACE, DOORW)),
     (("SHOW",), (DOC,), NAME_SOURCES),
     (("TAKE", "GET"), (HERE,), (HERE,)),
     (("DROP", "PUT"), (DOC,), (DOC,)),
@@ -404,9 +404,11 @@ HELP: tuple[tuple[tuple[str, ...], str], ...] = (
     (("NORTH", "SOUTH", "EAST", "WEST", "UP", "DOWN", "N", "S", "E", "W", "U", "D"),
      "NORTH, SOUTH, EAST, WEST, UP and DOWN go that way, and N S E W U D are the "
      "short forms. Example: DOWN"),
-    (("GO",), "GO a direction, or GO TO a level, a department, a door or a name "
-              "to walk there in one command. Example: GO TO {place}"),
-    (("KNOCK",), "KNOCK on a door here, or on somebody by name. Example: KNOCK {door}"),
+    (("GO",), "GO a direction, or GO TO a level, a department, a door (by its mark, or "
+              "its address as 47 430A) or a name to walk there in one command. "
+              "Example: GO TO {place}"),
+    (("KNOCK",), "KNOCK on a door here, or on somebody by name; a door elsewhere is "
+                 "named by its address, as 47 430A. Example: KNOCK {door}"),
     (("ASK", "TALK"),
      "ASK a door, a person or a name ABOUT a topic, a thing, a door or a name. "
      "Example: ASK {door} ABOUT {thing}"),

@@ -819,6 +819,7 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
     _check_interview(case, world)
     world.sightings = case.shape in SIGHTED
     world.bells = case.shape in BELLED
+    world.ring_lesson = world.bells and bool(world.doors)
     world.culprit = case.killer
     world.win_text = (f"There is a long silence at the door of {case.killer}. "
                       f"Then: '{GIVEAWAY[case.breaker]}' The deputy is "

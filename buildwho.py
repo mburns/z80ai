@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import libworld
 from libez80 import EZ80Builder
-from libworld import MAX_INPUT_LEN, MAX_TIE, NONE, World
+from libworld import MAX_INPUT_LEN, MAX_TIE, MAX_WORD_LEN, NONE, World
 
 #: A `World.names` row: title, room of their door, the door's id in that
 #: room, a pointer to the door's word (length first), and a pointer to the
@@ -78,6 +78,13 @@ MESSAGES: dict[str, str] = {
     "WS_LIVESQ": " lives.",
     "WS_NOBODY": "You do not know anybody called '",
     "WS_NAMEQ": "'.",
+    "WS_DOORS": libworld.POSSESSIVE_DOOR,
+    "WS_ISON": " is on ",
+    "WS_LEVELU": "LEVEL ",
+    "WS_LEVELC": "Level ",
+    "WS_ONLV": " ON LEVEL ",
+    "WS_ONLVU": "ON LEVEL",
+    "AD_EMPTY": "",
 }
 
 
@@ -97,6 +104,9 @@ def emit_routines(b: EZ80Builder, world: World) -> None:
     _emit_door(b, world)
     _emit_say(b)
     _emit_streq(b)
+    _emit_tie(b)
+    if world.doors:
+        _emit_address(b, world)
 
 
 def emit_tables(b: EZ80Builder, world: World) -> None:
@@ -135,16 +145,23 @@ def emit_ram(b: EZ80Builder) -> None:
                  "WN_LEN", "WN_WORDS", "WN_FEND", "WN_LAST", "WN_NEWW",
                  "WHO_COUNT", "WHO_KIND", "WHO_ROOM", "WHO_DOOR_ID",
                  "WHO_R", "WHO_D", "WHO_LOCAL", "WHO_WHY", "OB_LEN",
-                 "WHO_PLACE"):
+                 "WHO_PLACE", "WHO_NOVERB", "WHO_WSTART", "WHO_SPANS",
+                 "WHO_SPANE", "WHO_ADDR", "AD_NW", "AD_LEN", "AD_MLEN",
+                 "AD_LVN", "AD_ROOM", "AD_ID", "AD_N", "TIE_ON", "TIE_PLACE",
+                 "TIE_LEN", "TIE_S", "TIE_E", "TIE_PLEN", "TIE_TOT"):
         b.label(name)
         b.db(0)
+    b.label("AD_MARK")
+    b.ds(MAX_WORD_LEN + 1)
     for name in ("WN_PTR", "WHO_TITLE", "WHO_WORD", "WHO_T", "WHO_W",
-                 "WHO_WPTR", "WHO_ELSE", "OB_PTR"):
+                 "WHO_WPTR", "WHO_ELSE", "OB_PTR", "AD_START", "AD_LVP",
+                 "AD_TAB", "AD_WP"):
         b.label(name)
         b.d24(0)
     b.label("WHO_LIST")
     b.ds(3 * MAX_TIE)
-    for name in ("WHO_RAW", "WHO_BUF", "WHO_TBUF"):
+    for name in ("WHO_RAW", "WHO_BUF", "WHO_TBUF", "TIE_LINE", "TIE_PHRASE",
+                 "TIE_ANS"):
         b.label(name)
         b.ds(MAX_INPUT_LEN + 1)
     b.label("WHO_OUT")
@@ -170,6 +187,9 @@ def _emit_phrase(b: EZ80Builder) -> None:
     b.ld_b_a()
     b.ld_hl_label("INPBUF")
     b.call("WP_SKIPSP")
+    b.ld_a_mem_label("WHO_NOVERB")
+    b.or_a()
+    b.jr_nz("WP_LP")                 # a tie's answer has no verb to skip
     b.call("WP_SKIPWD")              # the verb
 
     b.label("WP_LP")
@@ -184,6 +204,11 @@ def _emit_phrase(b: EZ80Builder) -> None:
     b.ld_a_n(ord(" "))
     b.call("WP_PUT")
     b.label("WP_FIRST")
+    b.ld_a_b()
+    b.ld_c_a()
+    b.ld_a_mem_label("INPLEN")
+    b.sub_c()
+    b.ld_mem_label_a("WHO_WSTART")   # where in the line this word starts
     b.ld_a_mem_label("WHO_RAWLEN")
     b.ld_mem_label_a("WHO_WST")
     b.label("WP_COPY")
@@ -259,13 +284,44 @@ def _emit_phrase(b: EZ80Builder) -> None:
     b.ld_c_a()
     b.ld_a_mem_label("WHO_WANT")
     b.cp_c()
-    b.jp_z("WP_LP")
+    b.jp_nz("WP_DROP")
+    # Kept: the span of the name in the line runs from the first word kept
+    # to the end of this one, which is where a tie's answer is written.
+    b.ld_a_mem_label("WHO_MARK")
+    b.or_a()
+    b.jr_nz("WPK_END")
+    b.ld_a_mem_label("WHO_WSTART")
+    b.ld_mem_label_a("WHO_SPANS")
+    b.label("WPK_END")
+    b.ld_a_b()
+    b.ld_c_a()
+    b.ld_a_mem_label("INPLEN")
+    b.sub_c()
+    b.ld_mem_label_a("WHO_SPANE")
+    b.jp("WP_LP")
     b.label("WP_DROP")
     b.ld_a_mem_label("WHO_MARK")
     b.ld_mem_label_a("WHO_RAWLEN")
     b.jp("WP_LP")
 
     b.label("WP_END")
+    # `ERIC MORRIS'S DOOR` is `ERIC MORRIS`: the last seven characters go.
+    b.ld_a_mem_label("WHO_RAWLEN")
+    b.cp_n(len(libworld.POSSESSIVE_DOOR) + 1)
+    b.jr_c("WP_NODOOR")
+    b.sub_n(len(libworld.POSSESSIVE_DOOR))
+    b.ld_de_nn(0)
+    b.ld_e_a()
+    b.ld_hl_label("WHO_RAW")
+    b.add_hl_de()
+    b.ld_de_label("WS_DOORS")
+    b.ld_b_n(len(libworld.POSSESSIVE_DOOR))
+    b.call("WHO_MEMEQ")
+    b.jr_nz("WP_NODOOR")
+    b.ld_a_mem_label("WHO_RAWLEN")
+    b.sub_n(len(libworld.POSSESSIVE_DOOR))
+    b.ld_mem_label_a("WHO_RAWLEN")
+    b.label("WP_NODOOR")
     b.ld_a_mem_label("WHO_RAWLEN")
     b.ld_de_nn(0)
     b.ld_e_a()
@@ -552,6 +608,14 @@ def _emit_find(b: EZ80Builder, world: World) -> None:
     # WHO_SEEK: the name already in WHO_BUF. People, so a tie is "or
     # somebody else"; `buildtravel` sets WHO_PLACE when it lists rooms.
     b.label("WHO_SEEK")
+    b.xor_a()
+    b.ld_mem_label_a("WHO_ADDR")
+    if world.doors:
+        b.call("AD_TRY")             # an address is a door, and not a name
+        b.or_a()
+        b.ret_nz()
+    # WHO_SEEKN: names alone, which `WAIT UNTIL ... IS HOME` wants.
+    b.label("WHO_SEEKN")
     b.xor_a()
     b.ld_mem_label_a("WHO_COUNT")
     b.ld_mem_label_a("WHO_KIND")
@@ -890,9 +954,14 @@ def _emit_door(b: EZ80Builder, world: World) -> None:
     b.jp_nz("WFL_AWAY")
     b.call("ASKAPPEND")
     b.call("WHO_TIE")
+    b.xor_a()
+    b.call("TIE_ARM")                # the next line may answer it
     b.jp("NOTURN")                   # a question back is not a turn
     b.label("WFL_AWAY")
     b.call("WHO_WHERE")
+    b.ld_a_mem_label("WHO_ADDR")
+    b.or_a()
+    b.jp_nz("NOTURN")                # where a door is costs the clock nothing
     b.jp("TURN")
 
 
@@ -970,18 +1039,21 @@ def _emit_say(b: EZ80Builder) -> None:
     b.ld_a_mem_label("WHO_ROOM")
     b.cp_n(NONE)
     b.jp_z("WW_NONE")
+    b.ld_a_mem_label("WHO_ADDR")     # an address is a door, and says no name
+    b.or_a()
+    b.jr_nz("WW_WORDOF")
     b.ld_hl_mem_label("WHO_TITLE")
     b.call("OB_STR")
     b.ld_hl_label("WS_LIVES")
     b.call("OB_STR")
-    b.ld_hl_mem_label("WHO_WORD")
-    b.ld_b_hl()
-    b.label("WW_WORD")
-    b.inc_hl()
-    b.ld_a_hl()
-    b.call("OB_PUT")
-    b.djnz("WW_WORD")
+    b.label("WW_WORDOF")
+    b.call("OB_WORD")
+    b.ld_a_mem_label("WHO_ADDR")
+    b.or_a()
     b.ld_hl_label("WS_COMMA")
+    b.jr_z("WW_SEP")
+    b.ld_hl_label("WS_ISON")
+    b.label("WW_SEP")
     b.call("OB_STR")
     b.ld_a_mem_label("WHO_ROOM")
     b.call("ROOMROW")
@@ -998,6 +1070,17 @@ def _emit_say(b: EZ80Builder) -> None:
     b.ld_hl_label("WS_LIVESQ")
     b.call("OB_STR")
     b.jp("OB_PRINT")
+
+    # OB_WORD: the door's mark, WHO_WORD, onto OUTBUF.
+    b.label("OB_WORD")
+    b.ld_hl_mem_label("WHO_WORD")
+    b.ld_b_hl()
+    b.label("OW_LP")
+    b.inc_hl()
+    b.ld_a_hl()
+    b.call("OB_PUT")
+    b.djnz("OW_LP")
+    b.ret()
 
     # WHO_NOBODY: "You do not know anybody called 'LISA MORRISON'."
     b.label("WHO_NOBODY")
@@ -1113,6 +1196,584 @@ def _emit_streq(b: EZ80Builder) -> None:
     b.ret_nc()
     b.sub_n(0x20)
     b.ret()
+
+
+def _emit_address(b: EZ80Builder, world: World) -> None:
+    """AD_TRY: the name in WHO_BUF as an address -> A, 1 if it is a door
+    and listed as `WHO_ADD` lists a person, 0 if not. `libworld.World.
+    address` is the reference.
+
+    `47 430 A` is the door marked `430A` on the room called `Level 47, ...`.
+    The level is the digits after a `LEVEL ` the name begins with, compared
+    as text, and the mark the other words run together; `430A ON LEVEL 47`
+    says it the other way round, and with no level it is a door of this
+    room. The door's household is given only when its door is here: an
+    address from another ring says where the door is and nothing of who is
+    behind it.
+    """
+    n_rooms = len(world.rooms)
+    digit_lo, digit_hi = ord("0"), ord("9") + 1
+    b.label("AD_TRY")
+    b.xor_a()
+    b.ld_mem_label_a("WHO_COUNT")
+    b.ld_mem_label_a("WHO_KIND")
+    b.ld_mem_label_a("WHO_PLACE")
+    b.ld_a_mem_label("WHO_WORDS")
+    b.cp_n(2)
+    b.jp_c("AD_NO")
+    b.ld_mem_label_a("AD_NW")
+    b.ld_a_mem_label("WHO_LEN")
+    b.ld_mem_label_a("AD_LEN")
+    b.ld_hl_label("WHO_BUF")
+    b.ld_mem_label_hl("AD_START")
+    # A `LEVEL ` the phrase begins with is dropped, if something follows.
+    b.ld_a_mem_label("WHO_WORDS")
+    b.cp_n(3)
+    b.jr_c("AD_FORMA")
+    b.ld_a_mem_label("WHO_FEND")
+    b.cp_n(5)
+    b.jr_nz("AD_FORMA")
+    b.ld_de_label("WS_LEVELU")
+    b.ld_b_n(6)
+    b.call("WHO_MEMEQ")
+    b.jr_nz("AD_FORMA")
+    b.ld_mem_label_hl("AD_START")
+    b.ld_a_mem_label("AD_NW")
+    b.dec_a()
+    b.ld_mem_label_a("AD_NW")
+    b.ld_a_mem_label("AD_LEN")
+    b.sub_n(6)
+    b.ld_mem_label_a("AD_LEN")
+
+    # 47 430 A, 47 430A: the first word is the level, the rest the mark.
+    b.label("AD_FORMA")
+    b.ld_hl_mem_label("AD_START")
+    b.ld_b_n(0)
+    b.label("AA_DG")
+    b.ld_a_hl()
+    b.cp_n(digit_lo)
+    b.jr_c("AA_END")
+    b.cp_n(digit_hi)
+    b.jr_nc("AA_END")
+    b.inc_hl()
+    b.inc_b()
+    b.jr("AA_DG")
+    b.label("AA_END")
+    b.ld_a_b()
+    b.or_a()
+    b.jr_z("AD_FORMB")
+    b.ld_a_hl()
+    b.cp_n(ord(" "))
+    b.jr_nz("AD_FORMB")              # the word goes on past its digits
+    b.ld_a_b()
+    b.ld_mem_label_a("AD_LVN")
+    b.ld_hl_mem_label("AD_START")
+    b.ld_mem_label_hl("AD_LVP")
+    b.inc_a()
+    b.ld_c_a()                       # the digits and the space after them
+    b.ld_a_mem_label("AD_LEN")
+    b.sub_c()                        # what is left is the mark
+    b.ld_e_a()
+    b.ld_b_n(0)
+    b.add_hl_bc()                    # HL: the first character of the mark
+    b.ld_a_e()
+    b.call("AD_MARKCOPY")
+    b.jr_c("AD_FORMB")
+    b.call("AD_RINGS")
+    b.jp_nc("AD_FOUND")
+
+    # 430A ON LEVEL 47: the last word is the level, and ON LEVEL before it.
+    b.label("AD_FORMB")
+    b.ld_a_mem_label("AD_NW")
+    b.cp_n(4)
+    b.jp_c("AD_FORMC")
+    b.ld_hl_mem_label("AD_START")
+    b.ld_a_mem_label("AD_LEN")
+    b.ld_de_nn(0)
+    b.ld_e_a()
+    b.add_hl_de()                    # one past the end
+    b.ld_c_n(0)
+    b.label("AB_BACK")
+    b.dec_hl()
+    b.ld_a_hl()
+    b.cp_n(ord(" "))
+    b.jr_z("AB_GOT")
+    b.inc_c()
+    b.jr("AB_BACK")
+    b.label("AB_GOT")
+    b.inc_hl()
+    b.ld_a_c()
+    b.or_a()
+    b.jp_z("AD_FORMC")
+    b.ld_mem_label_a("AD_LVN")
+    b.ld_mem_label_hl("AD_LVP")
+    b.ld_b_c()
+    b.label("AB_DG")
+    b.ld_a_hl()
+    b.cp_n(digit_lo)
+    b.jp_c("AD_FORMC")
+    b.cp_n(digit_hi)
+    b.jp_nc("AD_FORMC")
+    b.inc_hl()
+    b.djnz("AB_DG")
+    b.ld_hl_mem_label("AD_LVP")
+    b.ld_de_nn(len(" ON LEVEL "))
+    b.or_a()
+    b.sbc_hl_de()
+    b.push_hl()                      # where " ON LEVEL " starts: the mark's end
+    b.ld_de_label("WS_ONLV")
+    b.ld_b_n(len(" ON LEVEL "))
+    b.call("WHO_MEMEQ")
+    b.pop_hl()
+    b.jp_nz("AD_FORMC")
+    b.ld_de_mem_label("AD_START")
+    b.or_a()
+    b.sbc_hl_de()
+    b.ld_a_l()
+    b.ex_de_hl()
+    b.call("AD_MARKCOPY")
+    b.jp_c("AD_FORMC")
+    b.call("AD_RINGS")
+    b.jp_nc("AD_FOUND")
+
+    # 430 A: the words run together, a door of this room.
+    b.label("AD_FORMC")
+    b.ld_hl_mem_label("AD_START")
+    b.ld_a_mem_label("AD_LEN")
+    b.call("AD_MARKCOPY")
+    b.jr_c("AD_NO")
+    b.call("DOORHERE")
+    b.jr_z("AD_NO")
+    b.ld_de_label("AD_MARK")
+    b.ld_a_mem_label("AD_MLEN")
+    b.call("LOOKUP")
+    b.jr_c("AD_NO")
+    b.call("AD_HIT")
+    b.ld_a_mem_label("HERE")
+    b.ld_mem_label_a("AD_ROOM")
+    b.jp("AD_FOUND")
+
+    b.label("AD_NO")
+    b.xor_a()
+    b.ret()
+
+    # AD_ONLEVEL: carry if the line holds the words ON LEVEL. `430A ON LEVEL
+    # 47` starts with a word this ring may have a door for, and it is the
+    # address that is meant, so `DOORID` is not to find the door by it.
+    b.label("AD_ONLEVEL")
+    b.ld_a_mem_label("INPLEN")
+    b.or_a()
+    b.jr_z("AO_NO")
+    b.ld_b_a()
+    b.ld_hl_label("INPBUF")
+    b.ld_c_n(ord(" "))
+    b.label("AO_LP")
+    b.ld_a_hl()
+    b.cp_n(ord(" "))
+    b.jr_z("AO_NEXT")
+    b.ld_a_c()
+    b.cp_n(ord(" "))
+    b.jr_nz("AO_NEXT")               # not the start of a word
+    b.call("AO_TEST")
+    b.ret_c()
+    b.label("AO_NEXT")
+    b.ld_a_hl()
+    b.ld_c_a()
+    b.inc_hl()
+    b.djnz("AO_LP")
+    b.label("AO_NO")
+    b.or_a()
+    b.ret()
+
+    # AO_TEST: HL a word's start, B the bytes left -> carry if it is ON and
+    # LEVEL is the next word, however many spaces between. Keeps HL and BC.
+    # AD_N is what is left of the line as it is read.
+    b.label("AO_TEST")
+    b.push_hl()
+    b.push_bc()
+    b.ld_a_b()
+    b.cp_n(len("ON LEVEL"))
+    b.jr_c("AT_NO")
+    b.sub_n(2)
+    b.ld_mem_label_a("AD_N")
+    b.ld_b_n(2)
+    b.ld_de_label("WS_ONLVU")
+    b.call("AT_CMP")
+    b.jr_nz("AT_NO")
+    b.ld_a_hl()
+    b.cp_n(ord(" "))
+    b.jr_nz("AT_NO")                 # ON is a word of its own
+    b.label("AT_SP")
+    b.ld_a_mem_label("AD_N")
+    b.or_a()
+    b.jr_z("AT_NO")
+    b.ld_a_hl()
+    b.cp_n(ord(" "))
+    b.jr_nz("AT_LV")
+    b.inc_hl()
+    b.ld_a_mem_label("AD_N")
+    b.dec_a()
+    b.ld_mem_label_a("AD_N")
+    b.jr("AT_SP")
+    b.label("AT_LV")
+    b.ld_a_mem_label("AD_N")
+    b.cp_n(5)
+    b.jr_c("AT_NO")
+    b.sub_n(5)
+    b.ld_mem_label_a("AD_N")
+    b.ld_b_n(5)
+    b.ld_de_label("WS_LEVELU")
+    b.call("AT_CMP")
+    b.jr_nz("AT_NO")
+    b.ld_a_mem_label("AD_N")
+    b.or_a()
+    b.jr_z("AT_YES")
+    b.ld_a_hl()
+    b.cp_n(ord(" "))
+    b.jr_nz("AT_NO")                 # and LEVEL is one too
+    b.label("AT_YES")
+    b.pop_bc()
+    b.pop_hl()
+    b.scf()
+    b.ret()
+    b.label("AT_NO")
+    b.pop_bc()
+    b.pop_hl()
+    b.or_a()
+    b.ret()
+
+    # AT_CMP: B characters at HL against DE, case apart -> zero if the same.
+    b.label("AT_CMP")
+    b.ld_a_hl()
+    b.call("UPPER")
+    b.ld_c_a()
+    b.ld_a_de()
+    b.cp_c()
+    b.ret_nz()
+    b.inc_hl()
+    b.inc_de()
+    b.djnz("AT_CMP")
+    b.ret()
+
+    # The door is AD_ROOM's AD_ID, its word at AD_WP: listed like a person.
+    b.label("AD_FOUND")
+    b.ld_a_mem_label("AD_ROOM")
+    b.ld_mem_label_a("WHO_R")
+    b.ld_a_mem_label("AD_ID")
+    b.ld_mem_label_a("WHO_D")
+    b.ld_hl_mem_label("AD_WP")
+    b.ld_mem_label_hl("WHO_W")
+    b.ld_hl_label("AD_EMPTY")
+    b.ld_a_mem_label("AD_ROOM")
+    b.ld_c_a()
+    b.ld_a_mem_label("HERE")
+    b.cp_c()
+    b.jr_nz("AF_ADD")
+    b.call("DOORHERE")               # at its door, the household is told
+    b.ld_a_mem_label("AD_ID")
+    b.call("DOORSUBJ")
+    b.push_hl()
+    b.ld_de_nn(0)
+    b.or_a()
+    b.sbc_hl_de()
+    b.pop_hl()
+    b.jr_nz("AF_ADD")
+    b.ld_hl_label("AD_EMPTY")        # an empty flat
+    b.label("AF_ADD")
+    b.ld_mem_label_hl("WHO_T")
+    b.ld_a_n(1)
+    b.ld_mem_label_a("WHO_ADDR")
+    b.ld_a_n(libworld.FULL)
+    b.call("WHO_ADD")
+    b.ld_a_mem_label("WHO_COUNT")
+    b.ret()
+
+    # AD_HIT: a `LOOKUP` hit of AD_MARK, A its id and HL past its word ->
+    # AD_ID, and AD_WP the word's entry, which is what `WHO_W` points at.
+    b.label("AD_HIT")
+    b.ld_mem_label_a("AD_ID")
+    b.ld_a_mem_label("AD_MLEN")
+    b.inc_a()
+    b.ld_de_nn(0)
+    b.ld_e_a()
+    b.or_a()
+    b.sbc_hl_de()
+    b.ld_mem_label_hl("AD_WP")
+    b.ret()
+
+    # AD_MARKCOPY: HL the text, A its length -> the words of it run together
+    # in AD_MARK, AD_MLEN long; carry if that is no door's mark.
+    b.label("AD_MARKCOPY")
+    b.or_a()
+    b.jr_z("AM_OVER")
+    b.ld_b_a()
+    b.ld_c_n(0)
+    b.ld_de_label("AD_MARK")
+    b.label("AM_LP")
+    b.ld_a_hl()
+    b.inc_hl()
+    b.cp_n(ord(" "))
+    b.jr_z("AM_NEXT")
+    b.ld_de_a()
+    b.inc_de()
+    b.inc_c()
+    b.ld_a_c()
+    b.cp_n(MAX_WORD_LEN + 1)
+    b.jr_nc("AM_OVER")
+    b.label("AM_NEXT")
+    b.djnz("AM_LP")
+    b.ld_a_c()
+    b.ld_mem_label_a("AD_MLEN")
+    b.or_a()
+    b.ret_nz()
+    b.label("AM_OVER")
+    b.scf()
+    b.ret()
+
+    # AD_RINGS: AD_MARK on the room whose name is AD_LVN digits at AD_LVP of
+    # level -> carry clear and the door found, or carry set.
+    b.label("AD_RINGS")
+    b.xor_a()
+    b.ld_mem_label_a("AD_ROOM")
+    b.label("AR_LP")
+    b.ld_a_mem_label("AD_ROOM")
+    b.ld_hl_nn(0)
+    b.ld_l_a()
+    b.add_hl_hl()
+    b.add_hl_hl()
+    b.add_hl_hl()
+    b.add_hl_hl()                    # x16, the DOORTAB stride
+    b.ld_de_label("DOORTAB")
+    b.add_hl_de()
+    b.call("LDPTR")                  # the room's word table, or 0
+    b.ld_mem_label_hl("AD_TAB")
+    b.ld_de_nn(0)
+    b.or_a()
+    b.sbc_hl_de()
+    b.jr_z("AR_NEXT")                # no doors here
+    b.ld_a_mem_label("AD_ROOM")
+    b.call("ROOMROW")
+    b.call("LDPTR")                  # its name
+    b.call("AD_LVMATCH")
+    b.jr_nc("AR_NEXT")
+    b.ld_hl_mem_label("AD_TAB")
+    b.ld_de_label("AD_MARK")
+    b.ld_a_mem_label("AD_MLEN")
+    b.call("LOOKUP")
+    b.jr_c("AR_NEXT")
+    b.jp("AD_HIT")                   # and a clear carry, which `sbc` left
+    b.label("AR_NEXT")
+    b.ld_a_mem_label("AD_ROOM")
+    b.inc_a()
+    b.ld_mem_label_a("AD_ROOM")
+    b.cp_n(n_rooms)
+    b.jr_c("AR_LP")
+    b.scf()
+    b.ret()
+
+    # AD_LVMATCH: HL a room's name -> carry if it begins `Level ` and the
+    # digits at AD_LVP, and they do not go on. `libworld.ring_level`.
+    b.label("AD_LVMATCH")
+    b.ld_de_label("WS_LEVELC")
+    b.ld_b_n(6)
+    b.call("WHO_MEMEQ")
+    b.jr_nz("ALM_NO")
+    b.ld_de_mem_label("AD_LVP")
+    b.ld_a_mem_label("AD_LVN")
+    b.ld_b_a()
+    b.call("WHO_MEMEQ")
+    b.jr_nz("ALM_NO")
+    b.ld_a_hl()
+    b.cp_n(digit_lo)
+    b.jr_c("ALM_YES")
+    b.cp_n(digit_hi)
+    b.jr_c("ALM_NO")
+    b.cp_n(ord("A"))
+    b.jr_c("ALM_YES")
+    b.cp_n(ord("Z") + 1)
+    b.jr_c("ALM_NO")
+    b.cp_n(ord("a"))
+    b.jr_c("ALM_YES")
+    b.cp_n(ord("z") + 1)
+    b.jr_c("ALM_NO")
+    b.label("ALM_YES")
+    b.scf()
+    b.ret()
+    b.label("ALM_NO")
+    b.or_a()
+    b.ret()
+
+
+def _emit_tie(b: EZ80Builder) -> None:
+    """TIE_ARM and TIE_ANSWER: a tie asked back, and the line after it.
+
+    "Which 430A: ...?" is a question, and the next line is first tried as
+    its answer: whatever, put before the name asked about or on its own,
+    makes that name fit exactly one. `47` is `47 430A`; `lisa` is `lisa
+    Morris`. It is written over the name in the line that asked, so the
+    verb runs whole as if typed, and anything that does not make one fit
+    is read as a command, as it always was. `libtravel.answer` is the
+    reference.
+
+    TIE_ARM keeps the line, the name in it, and where in the line the name
+    was (`WHO_PHRASE` leaves the span). TIE_ANSWER is called on every line
+    before it is split, and is two instructions when nothing is pending.
+    """
+    b.label("TIE_ARM")
+    b.ld_mem_label_a("TIE_PLACE")
+    b.ld_a_n(1)
+    b.ld_mem_label_a("TIE_ON")
+    b.ld_a_mem_label("INPLEN")
+    b.ld_mem_label_a("TIE_LEN")
+    b.ld_bc_nn(0)
+    b.ld_c_a()
+    b.ld_hl_label("INPBUF")
+    b.ld_de_label("TIE_LINE")
+    b.ldir()
+    b.ld_a_mem_label("WHO_SPANS")
+    b.ld_mem_label_a("TIE_S")
+    b.ld_a_mem_label("WHO_SPANE")
+    b.ld_mem_label_a("TIE_E")
+    b.ld_a_mem_label("WHO_LEN")
+    b.ld_mem_label_a("TIE_PLEN")
+    b.inc_a()                        # and the NUL
+    b.ld_bc_nn(0)
+    b.ld_c_a()
+    b.ld_hl_label("WHO_BUF")
+    b.ld_de_label("TIE_PHRASE")
+    b.ldir()
+    b.ret()
+
+    b.label("TIE_ANSWER")
+    b.ld_a_mem_label("TIE_ON")
+    b.or_a()
+    b.ret_z()
+    b.xor_a()
+    b.ld_mem_label_a("TIE_ON")       # it is asked once, and answered or not
+    b.ld_a_mem_label("INPLEN")
+    b.or_a()
+    b.ret_z()
+    b.ld_a_n(1)
+    b.ld_mem_label_a("WHO_NOVERB")   # an answer has no verb to skip
+    b.xor_a()
+    b.call("WHO_PHRASE")
+    b.xor_a()
+    b.ld_mem_label_a("WHO_NOVERB")
+    b.ld_a_mem_label("WHO_WORDS")
+    b.or_a()
+    b.ret_z()
+    b.ld_a_mem_label("WHO_LEN")
+    b.inc_a()
+    b.ld_bc_nn(0)
+    b.ld_c_a()
+    b.ld_hl_label("WHO_BUF")
+    b.ld_de_label("TIE_ANS")
+    b.ldir()
+    # First the answer before the name, if the two fit a console line.
+    b.ld_a_mem_label("TIE_PLEN")
+    b.or_a()
+    b.jr_z("TA_ALONE")
+    b.ld_b_a()
+    b.ld_a_mem_label("WHO_LEN")
+    b.ld_c_a()
+    b.ld_a_b()
+    b.add_a_c()
+    b.inc_a()                        # and the space between
+    b.cp_n(MAX_INPUT_LEN + 1)
+    b.jr_nc("TA_ALONE")
+    b.ld_a_mem_label("WHO_LEN")
+    b.ld_bc_nn(0)
+    b.ld_c_a()
+    b.ld_hl_label("TIE_ANS")
+    b.ld_de_label("WHO_RAW")
+    b.ldir()
+    b.ld_a_n(ord(" "))
+    b.ld_de_a()
+    b.inc_de()
+    b.ld_a_mem_label("TIE_PLEN")
+    b.inc_a()
+    b.ld_bc_nn(0)
+    b.ld_c_a()
+    b.ld_hl_label("TIE_PHRASE")
+    b.ldir()
+    b.ld_hl_label("WHO_RAW")
+    b.call("TIE_SET")
+    b.call("TIE_FITS")
+    b.cp_n(1)
+    b.jr_z("TA_TAKE")
+    b.label("TA_ALONE")
+    b.ld_hl_label("TIE_ANS")
+    b.call("TIE_SET")
+    b.call("TIE_FITS")
+    b.cp_n(1)
+    b.ret_nz()
+
+    # The line again, with the name in it written over.
+    b.label("TA_TAKE")
+    b.ld_a_mem_label("TIE_LEN")
+    b.ld_hl_label("TIE_E")
+    b.sub_hl_ind()
+    b.ld_c_a()                       # what follows the name
+    b.ld_a_mem_label("TIE_S")
+    b.ld_hl_label("WHO_LEN")
+    b.add_a_hl()
+    b.add_a_c()
+    b.cp_n(MAX_INPUT_LEN + 1)
+    b.ret_nc()                       # too long for a line: not an answer
+    b.ld_mem_label_a("TIE_TOT")
+    b.ld_de_label("INPBUF")
+    b.ld_a_mem_label("TIE_S")
+    b.or_a()
+    b.jr_z("TA_HEADX")
+    b.ld_bc_nn(0)
+    b.ld_c_a()
+    b.ld_hl_label("TIE_LINE")
+    b.ldir()
+    b.label("TA_HEADX")
+    b.ld_a_mem_label("WHO_LEN")
+    b.ld_bc_nn(0)
+    b.ld_c_a()
+    b.ld_hl_label("WHO_BUF")
+    b.ldir()
+    b.ld_a_mem_label("TIE_LEN")
+    b.ld_hl_label("TIE_E")
+    b.sub_hl_ind()
+    b.jr_z("TA_TAILX")
+    b.ld_bc_nn(0)
+    b.ld_c_a()
+    b.push_de()
+    b.ld_de_nn(0)
+    b.ld_a_mem_label("TIE_E")
+    b.ld_e_a()
+    b.ld_hl_label("TIE_LINE")
+    b.add_hl_de()
+    b.pop_de()
+    b.ldir()
+    b.label("TA_TAILX")
+    b.xor_a()
+    b.ld_de_a()
+    b.ld_a_mem_label("TIE_TOT")
+    b.ld_mem_label_a("INPLEN")
+    b.ret()
+
+    # TIE_SET: the text at HL, normalised, is the name in WHO_BUF.
+    b.label("TIE_SET")
+    b.ld_de_label("WHO_BUF")
+    b.call("WHO_NORM")
+    b.ld_a_mem_label("WN_LEN")
+    b.ld_mem_label_a("WHO_LEN")
+    b.ld_a_mem_label("WN_WORDS")
+    b.ld_mem_label_a("WHO_WORDS")
+    b.ld_a_mem_label("WN_FEND")
+    b.ld_mem_label_a("WHO_FEND")
+    b.ret()
+
+    # TIE_FITS: how many things WHO_BUF fits, resolved as the tie was.
+    b.label("TIE_FITS")
+    b.ld_a_mem_label("TIE_PLACE")
+    b.or_a()
+    b.jp_nz("GT_FIND")
+    b.jp("WHO_SEEK")
 
 
 def emit_lookup_hook(b: EZ80Builder) -> None:

@@ -153,7 +153,13 @@ Terminals: USE at a terminal to consult the archive, LEAVE to stand up.
 People: call them by name. KNOCK <name> says where somebody lives, or, at
 their door, who is behind it. A whole name works for anybody; a surname or
 a first name alone, once you have read about them or are standing on their
-ring - and if it fits two people, the game asks which.
+ring - and if it fits two people, the game asks which, and the next line
+you type answers it ("lisa", or a level number for a door that is on more
+than one ring). People's homes are not for entering; KNOCK a door by its
+mark. A door's address, as a document prints it, is its level and its mark:
+47 430 A is the door marked 430A on Level 47's ring, and 47 430A or 430A ON
+LEVEL 47 say the same. GO TO an address walks you there; KNOCK, ASK, ACCUSE
+and SHOW take it too, and away from the ring say where the door is.
 Interviews: at somebody's door, ASK <name> ABOUT THE NIGHT for where they
 say they were, ASK <name> ABOUT <the dead> for what they were to them, and
 SHOW <thing> TO <name> to hold a document you carry up to them. They tell

@@ -683,8 +683,10 @@ def test_a_world_costs_the_oracle_what_it_says(merged):
     # you mean" and `HELP <verb>` (#164) - 1.7 KB of routines, 1.5 KB of help
     # text, 0.6 KB of tables, 0.4 KB of buffers and the editor's two keys. Still
     # the small half, by a factor of two; 18,565 with `TIME` and `WAIT` (#161),
-    # the target parser, the person at home and a paragraph of manual.
-    assert carried - plain < 19_000
+    # the target parser, the person at home and a paragraph of manual; 19,677
+    # with addresses and answerable ties (#172) - the address parser, the tie's
+    # arming and answering, three 61-byte lines to keep, and the lesson.
+    assert carried - plain < 20_000
 
 
 # --- the world, before anything is emitted ------------------------------------

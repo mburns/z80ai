@@ -358,6 +358,7 @@ class Z80Builder:
     def adc_a_n(self, val: int) -> None: self.emit(0xCE, val & 0xFF)
     def sub_n(self, val: int) -> None: self.emit(0xD6, val & 0xFF)
     def and_n(self, val: int) -> None: self.emit(0xE6, val & 0xFF)
+    def or_n(self, val: int) -> None: self.emit(0xF6, val & 0xFF)
     def or_a(self) -> None: self.emit(0xB7)
     def xor_a(self) -> None: self.emit(0xAF)
     def cp_n(self, val: int) -> None: self.emit(0xFE, _byte(val))

@@ -20,6 +20,7 @@ import random
 import pytest
 
 import buildif
+import libtravel
 import libworld
 from libhost import AgonHost
 from libworld import Door, Name, Room, Rule, Thing, World
@@ -68,10 +69,38 @@ def typed(r: random.Random, w: World) -> str:
     t = r.choice([*pool, title(r)]).split()
     shapes = [[t[0]], [t[-1]], [t[0], t[-1]], [x.rstrip(".") for x in t],
               [t[-1][:-1] or "q"], ["the", *t], [t[0], "a", t[-1]], [r.choice(ODD)], t]
+    if r.random() < .3:
+        shapes = [address(r, w)]
+    elif r.random() < .1:
+        shapes = [[*t, "'s", "door"], [" ".join(t) + "'s", "door"]]
     words = r.choice(shapes)
     words = [x.upper() if r.random() < .3 else x.lower() if r.random() < .5 else x
              for x in words]
     return "knock" + "".join(" " * r.randint(1, 3) + x for x in words) + " " * r.randint(0, 2)
+
+
+def address(r: random.Random, w: World) -> list[str]:
+    """A door of the world said the ways an address is said - a level that
+    is sometimes wrong, or none - or the mark and level run together."""
+    door = r.choice(w.doors)
+    level = libworld.ring_level(w.rooms[door.room].name) or "0"
+    if r.random() < .2:
+        level = str(int(level) + 1)
+    mark = door.name.lower()
+    head, tail = mark[:-1], mark[-1]
+    return r.choice([[level, mark], [level, head, tail], [mark, "on", "level", level],
+                     ["level", level, mark], [head, tail], [mark, "on", "level"],
+                     [level, head + tail.upper()], [level.zfill(3), mark]])
+
+
+def answer(r: random.Random, w: World) -> str:
+    """A line that may answer a tie: a first name, a surname, the two, a
+    level, or something that fits nobody."""
+    pool = [d.subject for d in w.doors if d.subject] + [n.title for n in w.names]
+    t = r.choice([*pool, "zz qq"]).split()
+    level = libworld.ring_level(w.rooms[r.choice(w.doors).room].name) or "0"
+    return r.choice([t[0], t[-1], " ".join(t), f"{t[0]} {t[-1]}", level, f"the {t[0]}",
+                     t[0][:-1] or "q"])
 
 
 def expected(w: World, command: str, here: int, flags: tuple[int, ...]) -> str:
@@ -101,14 +130,26 @@ def mismatches(seed: int, per_room: int) -> list[tuple[str, str, str]]:
     for move, here, read in ((None, LANDING, 0), ("take token", LANDING, 1),
                              ("west", RING_1, 1), ("east", LANDING, 1),
                              ("down", RING_2, 1)):
+        asked: libtravel.Pending | None = None
         if move:
             commands.append(move)
             predicted.append(None)
         flags[F_SET] = read
         for _ in range(per_room):
-            command = typed(r, w)
+            command = answer(r, w) if asked and r.random() < .6 else typed(r, w)
+            # After a tie asked back, the next line is first tried as its
+            # answer, and a line that is none is a knock or it is not typed.
+            effective = command
+            if asked:
+                effective = libtravel.answer(w, asked, command, here,
+                                             tuple(flags)) or command
+                if effective == command and not command.startswith("knock"):
+                    command = effective = typed(r, w)
+            want = expected(w, effective, here, tuple(flags))
+            asked = (libtravel.pend(effective, 0, False)
+                     if want.startswith("Which ") else None)
             commands.append(command)
-            predicted.append(expected(w, command, here, tuple(flags)))
+            predicted.append(want)
     # One byte a character, as the keyboard sends it: `zoë` is two.
     host = AgonHost(stdin=[c.encode().decode("latin-1") for c in commands] + ["quit"],
                     files={})

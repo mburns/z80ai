@@ -37,7 +37,11 @@ ENC_ROW = 3 + 3 + 1 + 1 + 1 + 1 + 1
 
 MESSAGES: dict[str, str] = {
     "GS_WHERE": "Go where? GO TO a level, a department, a door or a name.",
-    "GS_THERE": "You are already there.",
+    "GS_THERE": libtravel.THERE,
+    "GS_APOS": "'s door, ",
+    "GS_THEDOOR": "The door ",
+    "GS_ISHERE": " is here on the ring. KNOCK ",
+    "GS_TOCALL": " to call.",
     "GS_NOWAY": "There is no way there from here.",
     "GS_NOPLACE": "You do not know anywhere or anybody called '",
     "GS_PASSED": libtravel.PASSED,
@@ -167,18 +171,7 @@ def _emit_verb(b: EZ80Builder, world: World) -> None:
     b.ld_a_mem_label("WHO_WORDS")
     b.or_a()
     b.jp_z("GT_WHERE")
-    b.call("GT_ROOMS")
-    b.or_a()
-    b.jr_nz("GT_FOUND")
-    if world.doors:
-        b.ld_a_mem_label("WHO_WORDS")
-        b.cp_n(1)
-        b.jr_nz("GT_NAMES")
-        b.call("GT_DOORS")
-        b.or_a()
-        b.jr_nz("GT_FOUND")
-    b.label("GT_NAMES")
-    b.call("WHO_SEEK")
+    b.call("GT_FIND")
     b.or_a()
     b.jp_z("GT_NOBODY")
     b.cp_n(2)
@@ -189,13 +182,29 @@ def _emit_verb(b: EZ80Builder, world: World) -> None:
     b.call("WHO_WHERE")              # "Nobody can tell you where ... lives."
     b.jp("NOTURN")
 
-    b.label("GT_FOUND")
-    b.cp_n(2)
-    b.jp_c("GT_GO")
     b.label("GT_TIE")                # WHO_PLACE says somebody or somewhere
     b.call("ASKAPPEND")
     b.call("WHO_TIE")
+    b.ld_a_n(1)
+    b.call("TIE_ARM")                # its answer is a place, to be fitted so
     b.jp("NOTURN")                   # a question back is not a turn
+
+    # GT_FIND: WHO_BUF as a place -> A how many it fits, as `destination`:
+    # a room's name, then one word as a door's mark, then a name or an
+    # address. Also what an answer to a tie is tried with.
+    b.label("GT_FIND")
+    b.call("GT_ROOMS")
+    b.or_a()
+    b.ret_nz()
+    if world.doors:
+        b.ld_a_mem_label("WHO_WORDS")
+        b.cp_n(1)
+        b.jr_nz("GF_NAMES")
+        b.call("GT_DOORS")
+        b.or_a()
+        b.ret_nz()
+    b.label("GF_NAMES")
+    b.jp("WHO_SEEK")
 
     b.label("GT_NOBODY")
     b.ld_a_mem_label("GT_DIR")
@@ -212,7 +221,47 @@ def _emit_verb(b: EZ80Builder, world: World) -> None:
     b.call("OB_PRINT")
     b.jp("NOTURN")
 
-    for label, message in (("GT_WHERE", "GS_WHERE"), ("GT_THERE", "GS_THERE"),
+    # Already there. If it was a door that was asked for - by its mark, an
+    # address, or its household's name - the door's mark and what to do
+    # about it: "Eric Morris's door, 430A, is here on the ring. KNOCK 430A
+    # to call." `libtravel.already_there`.
+    b.label("GT_THERE")
+    if world.doors:
+        b.ld_a_mem_label("WHO_DOOR_ID")
+        b.cp_n(NONE)
+        b.jr_z("GT_THERE0")
+        b.call("OB_RESET")
+        b.call("DOORHERE")
+        b.ld_a_mem_label("WHO_DOOR_ID")
+        b.call("DOORSUBJ")
+        b.push_hl()
+        b.ld_de_nn(0)
+        b.or_a()
+        b.sbc_hl_de()
+        b.pop_hl()
+        b.jr_z("GTT_BARE")
+        b.call("OB_STR")
+        b.ld_hl_label("GS_APOS")
+        b.call("OB_STR")
+        b.call("OB_WORD")
+        b.ld_a_n(ord(","))
+        b.call("OB_PUT")
+        b.jr("GTT_TAIL")
+        b.label("GTT_BARE")
+        b.ld_hl_label("GS_THEDOOR")
+        b.call("OB_STR")
+        b.call("OB_WORD")
+        b.label("GTT_TAIL")
+        b.ld_hl_label("GS_ISHERE")
+        b.call("OB_STR")
+        b.call("OB_WORD")
+        b.ld_hl_label("GS_TOCALL")
+        b.call("OB_STR")
+        b.call("OB_PRINT")
+        b.jp("NOTURN")
+    else:
+        b.jp("GT_THERE0")
+    for label, message in (("GT_WHERE", "GS_WHERE"), ("GT_THERE0", "GS_THERE"),
                            ("GT_NOWAY", "GS_NOWAY")):
         b.label(label)
         b.ld_hl_label(message)
@@ -228,40 +277,53 @@ def _emit_rooms(b: EZ80Builder, world: World) -> None:
     b.xor_a()
     b.ld_mem_label_a("WHO_COUNT")
     b.ld_mem_label_a("WHO_KIND")
-    b.ld_mem_label_a("GT_R")
     b.inc_a()
     b.ld_mem_label_a("WHO_PLACE")
-    b.ld_ix_label("ROOMS")
+    # The room the player is in goes first, so a tie names it if it fits.
+    b.ld_a_mem_label("HERE")
+    b.ld_mem_label_a("GT_R")
+    b.call("GTR_ONE")
+    b.xor_a()
+    b.ld_mem_label_a("GT_R")
     b.label("GTR_LP")
-    b.push_ix()
-    b.ld_hl_ixd(0)                   # the room's name
-    b.call("WHO_QUICK")
-    b.jp_c("GTR_NEXT")
-    b.ld_de_label("WHO_TBUF")
-    b.call("WHO_NORM")
-    b.call("WHO_MATCH")
-    b.or_a()
-    b.jp_z("GTR_NEXT")
-    b.ld_c_a()
-    b.pop_ix()
-    b.push_ix()
-    b.ld_hl_ixd(0)
-    b.ld_mem_label_hl("WHO_T")
     b.ld_a_mem_label("GT_R")
-    b.ld_mem_label_a("WHO_R")
-    b.ld_a_c()
-    b.call("WHO_ADD")
+    b.ld_hl_label("HERE")
+    b.cp_hl()
+    b.jr_z("GTR_NEXT")               # that was first
+    b.call("GTR_ONE")
     b.label("GTR_NEXT")
-    b.pop_ix()
-    b.ld_de_nn(3 + 3 + len(DIRECTIONS))
-    b.add_ix_de()
     b.ld_a_mem_label("GT_R")
     b.inc_a()
     b.ld_mem_label_a("GT_R")
     b.cp_n(len(world.rooms))
-    b.jp_c("GTR_LP")
+    b.jr_c("GTR_LP")
     b.ld_a_mem_label("WHO_COUNT")
     b.ret()
+
+    # GTR_ONE: the phrase against room GT_R's name, listed if it fits. A room
+    # is not a door: WHO_D says so, which `GT_THERE` reads.
+    b.label("GTR_ONE")
+    b.ld_a_mem_label("GT_R")
+    b.call("ROOMROW")
+    b.call("LDPTR")                  # the room's name
+    b.call("WHO_QUICK")
+    b.ret_c()
+    b.ld_de_label("WHO_TBUF")
+    b.call("WHO_NORM")
+    b.call("WHO_MATCH")
+    b.or_a()
+    b.ret_z()
+    b.ld_c_a()
+    b.ld_a_mem_label("GT_R")
+    b.call("ROOMROW")
+    b.call("LDPTR")
+    b.ld_mem_label_hl("WHO_T")
+    b.ld_a_mem_label("GT_R")
+    b.ld_mem_label_a("WHO_R")
+    b.ld_a_n(NONE)
+    b.ld_mem_label_a("WHO_D")
+    b.ld_a_c()
+    b.jp("WHO_ADD")
 
 
 def _emit_doors(b: EZ80Builder, world: World) -> None:
@@ -273,9 +335,25 @@ def _emit_doors(b: EZ80Builder, world: World) -> None:
     b.xor_a()
     b.ld_mem_label_a("WHO_COUNT")
     b.ld_mem_label_a("WHO_KIND")
-    b.ld_mem_label_a("GT_R")
     b.inc_a()
     b.ld_mem_label_a("WHO_PLACE")
+    # A door on this ring is no tie: it is here, and said to be.
+    b.call("DOORHERE")
+    b.jr_z("GTD_ALL")
+    b.ld_de_label("WHO_BUF")
+    b.ld_a_mem_label("WHO_LEN")
+    b.call("LOOKUP")
+    b.jr_c("GTD_ALL")
+    b.ld_c_a()
+    b.ld_a_mem_label("HERE")
+    b.ld_mem_label_a("GT_R")
+    b.ld_a_c()
+    b.call("GTD_HIT")
+    b.ld_a_mem_label("WHO_COUNT")
+    b.ret()
+    b.label("GTD_ALL")
+    b.xor_a()
+    b.ld_mem_label_a("GT_R")
     b.label("GTD_LP")
     b.ld_a_mem_label("GT_R")
     b.ld_hl_nn(0)
@@ -295,13 +373,7 @@ def _emit_doors(b: EZ80Builder, world: World) -> None:
     b.ld_a_mem_label("WHO_LEN")
     b.call("LOOKUP")
     b.jr_c("GTD_NEXT")
-    b.ld_a_mem_label("GT_R")
-    b.ld_mem_label_a("WHO_R")
-    b.call("ROOMROW")
-    b.call("LDPTR")
-    b.ld_mem_label_hl("WHO_T")
-    b.ld_a_n(libworld.FULL)
-    b.call("WHO_ADD")
+    b.call("GTD_HIT")
     b.label("GTD_NEXT")
     b.ld_a_mem_label("GT_R")
     b.inc_a()
@@ -310,6 +382,25 @@ def _emit_doors(b: EZ80Builder, world: World) -> None:
     b.jr_c("GTD_LP")
     b.ld_a_mem_label("WHO_COUNT")
     b.ret()
+
+    # GTD_HIT: a `LOOKUP` hit of WHO_BUF - A its id, HL past its word - on
+    # room GT_R, listed by the room's name, with its mark for `GT_THERE`.
+    b.label("GTD_HIT")
+    b.ld_mem_label_a("WHO_D")
+    b.ld_a_mem_label("WHO_LEN")
+    b.inc_a()
+    b.ld_de_nn(0)
+    b.ld_e_a()
+    b.or_a()
+    b.sbc_hl_de()
+    b.ld_mem_label_hl("WHO_W")
+    b.ld_a_mem_label("GT_R")
+    b.ld_mem_label_a("WHO_R")
+    b.call("ROOMROW")
+    b.call("LDPTR")
+    b.ld_mem_label_hl("WHO_T")
+    b.ld_a_n(libworld.FULL)
+    b.jp("WHO_ADD")
 
 
 def _emit_route(b: EZ80Builder, world: World) -> None:
