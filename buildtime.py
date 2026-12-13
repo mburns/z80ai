@@ -54,6 +54,7 @@ MESSAGES: dict[str, str] = {
     "BT_ISHOME": " is home.",
     "BT_ISHOMEKEY": "IS HOME",
     "BL_TEACH": libtime.TEACHING,
+    "BL_RING": libtime.RING_TEACHING,
 }
 
 #: The words that mean the changeover, for `LOOKUP`.
@@ -69,6 +70,8 @@ def emit_routines(b: EZ80Builder, world: World,
     _emit_target(b, world, away_label)
     if world.bells:
         _emit_bell(b)
+    if world.ring_lesson:
+        _emit_ring_lesson(b)
 
 
 def emit_tables(b: EZ80Builder, world: World) -> None:
@@ -93,6 +96,8 @@ def emit_tables(b: EZ80Builder, world: World) -> None:
     for name in world.names:
         b.db(NONE if name.door is None else world.doors[name.door].room)
     for label, text in MESSAGES.items():
+        if label == "BL_RING" and not world.ring_lesson:
+            continue
         b.label(label)
         b.ascii(text)
         b.db(0)
@@ -386,7 +391,7 @@ def _emit_target(b: EZ80Builder, world: World,
     b.ld_a_mem_label("WHO_WORDS")
     b.or_a()
     b.jp_z("BW_WHEN")
-    b.call("WHO_SEEK")
+    b.call("WHO_SEEKN")              # a name, and not an address
     b.or_a()
     b.jp_z("BN_NOBODY")
     b.cp_n(2)
@@ -532,6 +537,25 @@ def _emit_target(b: EZ80Builder, world: World,
     b.ret()
 
 
+def _emit_ring_lesson(b: EZ80Builder) -> None:
+    """RING_LESSON: the first time the player stands on a room with doors,
+    one line - a home is knocked on, not entered - and the second bit of
+    `LESSON` says it has been said. Called at the end of `DESCRIBE`, so it
+    follows the room and what is lying in it."""
+    b.label("RING_LESSON")
+    b.call("DOORHERE")
+    b.ret_z()                        # no doors on this room
+    b.ld_a_mem_label("LESSON")
+    b.and_n(libtime.RING_TAUGHT)
+    b.ret_nz()
+    b.ld_a_mem_label("LESSON")
+    b.or_n(libtime.RING_TAUGHT)
+    b.ld_mem_label_a("LESSON")
+    b.ld_hl_label("BL_RING")
+    b.call("PRWRAP")
+    b.jp("PRNL")
+
+
 def _emit_bell(b: EZ80Builder) -> None:
     """BELL_RING: called after every tick. On a multiple of 32 it marks
     `TR_SAID`, then says the teaching line the first time - and the cue for
@@ -545,9 +569,10 @@ def _emit_bell(b: EZ80Builder) -> None:
     b.or_hl_ind()
     b.ld_hl_a()
     b.ld_a_mem_label("LESSON")
-    b.or_a()
+    b.and_n(libtime.BELL_TAUGHT)     # the other bit is the ring's
     b.jr_nz("BR_CUE")
-    b.ld_a_n(1)
+    b.ld_a_mem_label("LESSON")
+    b.or_n(libtime.BELL_TAUGHT)
     b.ld_mem_label_a("LESSON")
     b.ld_hl_label("BL_TEACH")
     b.call("PRWRAP")

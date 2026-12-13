@@ -88,6 +88,15 @@ OTHER, LANDING, RING, CAFETERIA = range(4)
 TEACHING = ("A bell rings through the stairwell: the changeover. Boots on the "
             "stair, and the Cafeteria will be full for the next hour.")
 
+#: The bits of `LESSON`, the one overlay byte that records what the narrator
+#: has taught: the first changeover, and - in a world with `ring_lesson` -
+#: the first ring stood on.
+BELL_TAUGHT, RING_TAUGHT = 1, 2
+
+#: Said once, the first time the player stands on a room with doors on it:
+#: a dwelling is a door to knock on, and the game has no inside.
+RING_TEACHING = "People's homes are not for entering; KNOCK a door by its mark."
+
 #: One cue a kind of room, in three pieces round the two shifts: the one
 #: coming on, then the one coming off. Nothing in a cue is a person.
 CUES: dict[int, tuple[str, str, str]] = {
@@ -290,7 +299,7 @@ def parse(world: World, command: str, here: int,
     typed = phrase_of(" ".join(words[:-2]), 0)
     if not typed:
         return WHEN
-    count, found = world.resolve(typed, here, flags)
+    count, found = world.resolve(typed, here, flags, addresses=False)
     if count == 0:
         return f"You do not know anybody called '{typed}'."
     if count > 1:

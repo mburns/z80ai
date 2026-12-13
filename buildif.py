@@ -42,6 +42,7 @@ import buildtravel
 import buildwho
 import libagonio
 import libdoors
+import libtime
 import libworld
 from libagon import (
     FA_CREATE_ALWAYS,
@@ -292,6 +293,7 @@ def emit_dispatch(b: EZ80Builder, quit_label: str) -> None:
     screen. Everything here jumps to `TURN` when it is done, and what `TURN`
     is depends on which program emitted it.
     """
+    b.call("TIE_ANSWER")             # the line may answer a tie just asked
     b.call("SPLIT")                  # INPBUF -> W1LEN/W1, W2LEN/W2
     b.ld_a_mem_label("W1LEN")
     b.or_a()
@@ -824,8 +826,15 @@ def _emit_describe(b: EZ80Builder, world: World) -> None:
         b.inc_c()
         b.djnz("LH_LP")
 
+    def finish() -> None:
+        # The lesson, once, is said last: after the room and what is in it.
+        if world.ring_lesson:
+            b.jp("RING_LESSON")
+        else:
+            b.ret()
+
     if not world.people:
-        b.ret()
+        finish()
         return
 
     # Whoever is standing here, by their description rather than their name.
@@ -850,7 +859,7 @@ def _emit_describe(b: EZ80Builder, world: World) -> None:
     b.pop_bc()
     b.inc_c()
     b.djnz("LP_LP")
-    b.ret()
+    finish()
 
 
 def _emit_go(b: EZ80Builder, world: World) -> None:
@@ -1353,6 +1362,9 @@ def _emit_ask(b: EZ80Builder, world: World, testify_label: str) -> None:
     b.label("AN_FOUND")
     b.ld_mem_label_a("ASKDOOR")
     b.ld_hl_mem_label("WHO_TITLE")
+    b.ld_a_hl()
+    b.or_a()
+    b.jp_z("ASK_NOANSWER")           # an address with nobody behind it
     b.ld_de_label("TS_WHOBUF")
     b.call("COPYSTR")
     b.ld_a_n(1)
@@ -2139,7 +2151,9 @@ MESSAGES: dict[str, str] = {
         "says where you are.\n"
         "Things: TAKE, DROP, EXAMINE (or X, READ) a thing. INVENTORY (or I) "
         "lists what you carry.\n"
-        "People: KNOCK on a door, or on somebody by name. ASK a door, a "
+        "People: KNOCK on a door, or on somebody by name. " + libtime.RING_TEACHING
+        + " A door on another ring is named by its address, as 47 430A or "
+        "430A on level 47. ASK a door, a "
         "person or a name ABOUT a topic, a thing, a door or a name; the "
         "people of a case also answer about the night, and remember being "
         "asked. SHOW a thing you carry to somebody at their door.\n"
@@ -2334,6 +2348,8 @@ def _emit_doors(b: EZ80Builder, world: World) -> None:
         b.ld_a_mem_label("W2LEN")
         b.or_a()
         b.jr_z("DI_FAIL")
+        b.call("AD_ONLEVEL")         # `430A ON LEVEL 47` is not this ring's
+        b.jr_c("DI_FAIL")
         b.ld_a_mem_label("HERE")
         b.ld_hl_nn(0)
         b.ld_l_a()
