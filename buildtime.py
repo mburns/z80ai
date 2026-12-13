@@ -10,7 +10,7 @@
 `WAIT UNTIL` is `RULES_RUN` in a loop - a rule pass and a tick, which is
 what a step is - so the clock is charged what waiting turn by turn costs,
 and `TR_SAID` stops it the way it stops a `GO TO` journey: a rule that
-prints or moves the player, or the bell. The target is tested after every
+prints or moves the player. The bell is said and does not stop it. The target is tested after every
 tick, and for an hour or a person before the first, so that waiting for
 what is already so is not a turn.
 
@@ -27,8 +27,7 @@ trimmed off the line first.
 
 The bell reads only the clock, `HERE` and the image: `BELLKIND` is a byte
 a room, `LESSON` the one overlay byte. It is said through `OB_*` like the
-other composed sentences, and it sets `TR_SAID`, which is how it stops a
-journey.
+other composed sentences, and it leaves `TR_SAID` alone, so a journey goes on past it.
 """
 
 from __future__ import annotations
@@ -557,17 +556,14 @@ def _emit_ring_lesson(b: EZ80Builder) -> None:
 
 
 def _emit_bell(b: EZ80Builder) -> None:
-    """BELL_RING: called after every tick. On a multiple of 32 it marks
-    `TR_SAID`, then says the teaching line the first time - and the cue for
-    the room after, which is the two shifts round a template."""
+    """BELL_RING: called after every tick. On a multiple of 32 it says the
+    teaching line the first time - and the cue for the room after, which is
+    the two shifts round a template. It does not set `TR_SAID`: the bell
+    changes no state, so a journey or a wait says it and carries on."""
     b.label("BELL_RING")
     b.ld_a_mem_label("CLOCK")
     b.and_n(libtime.CHANGEOVER_TURNS - 1)
     b.ret_nz()
-    b.ld_a_n(1)
-    b.ld_hl_label("TR_SAID")
-    b.or_hl_ind()
-    b.ld_hl_a()
     b.ld_a_mem_label("LESSON")
     b.and_n(libtime.BELL_TAUGHT)     # the other bit is the ring's
     b.jr_nz("BR_CUE")

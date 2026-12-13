@@ -270,6 +270,9 @@ class Case:
     #: Which lie, one of `SHAPES`, and the document that breaks it.
     shape: str = ON_DUTY
     breaker: str = LOG
+    #: Where the other documents are kept, as the Judicial file says it
+    #: (`signposts`); written once the clues are.
+    signposts: list[str] = field(default_factory=list)
 
     def survivors(self) -> set[str]:
         """Who the clues do not eliminate. Read the way a player reads them:
@@ -523,6 +526,7 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
         if survivors != {killer.name}:
             raise Unfair(f"the clues leave {', '.join(sorted(survivors))} "
                          f"standing; a case needs one")
+        _sign(case)
         return case
     if ledger:
         raise Unfair(f"no death this year has a circle of {MIN_CIRCLE} with "
@@ -661,6 +665,42 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
             f"and the door shut. Signed, the household next along.",
             s.name, f"Ring {s.floor}", alibis=s.name,
             claim=Claim(HOME, (HOUR_OF_DEATH,)), quote=seen_home))
+
+
+#: Where the file says each kind of alibi or breaking document is kept, in
+#: one shape: what it is, and a place. The place is the one every case has
+#: (the Sheriff's Office, IT) or a kind of place, and never the actual ring
+#: or department: a ring with a note on it is where an innocent lives and the
+#: killer's department is where the rota lies, so naming either would point
+#: at somebody. What a signpost says depends on which kinds of document the
+#: case has and on the day, and on nothing else.
+KEPT: dict[str, tuple[str, str]] = {
+    ROSTER: ("The duty list", f"at the {PLACES[ROSTER]}"),
+    STATEMENT: ("The deputy's statement", f"at the {PLACES[STATEMENT]}"),
+    NOTE: ("A neighbour's note", "on the ring of the household it concerns"),
+    LOG: ("The gate log", f"at {PLACES[LOG]}"),
+    ROTA: ("A department's rota", "at the department it concerns"),
+}
+
+
+#: What the casebook calls a signpost, before it.
+SIGNPOST_LABEL = "Records"
+
+
+def signposts(kinds: set[str], day: int) -> list[str]:
+    """The sentences that tell the player where the documents that decide
+    the case are kept, one a kind present, always in the order of `KEPT`
+    and always in the same words. Never what a document says."""
+    return [f"{what} for the night of the {day}th is kept {where}"
+            for kind, (what, where) in KEPT.items() if kind in kinds]
+
+
+def _sign(case: Case) -> None:
+    """Put the signposts in the Judicial file, which the death notice already
+    points the player at, and in the case."""
+    case.signposts = signposts({c.kind for c in case.clues}, case.day)
+    file = next(c for c in case.clues if c.kind == FILE)
+    file.text += "".join(f" {line}." for line in case.signposts)
 
 
 def _roster(case: Case, on_duty: list[str]) -> Clue:
@@ -929,6 +969,10 @@ def casebook(case: Case, names: list[libworld.Name], emitted: list[Clue],
 
     notice = papers[NOTICE]
     notes = [libworld.Note(0, _line(notice), flag[notice.word])]
+    # Where the rest are kept, which the file says: under the victim, who is
+    # nobody's alibi, once the file is read.
+    notes.extend(libworld.Note(0, f"{SIGNPOST_LABEL}: {line}", known)
+                 for line in case.signposts)
     for index, s in enumerate(case.circle, start=1):
         assert names[index].title == s.name
         # Only those the file names, in the file's words; in version 3 the

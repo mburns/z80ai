@@ -107,6 +107,8 @@ def what_the_documents_say(case: cases.Case, held: set[str]) -> set[tuple[str, s
         if clue.kind == cases.FILE:
             said |= {(s.name, LABEL[cases.FILE]) for s in case.circle
                      if s.name in clue.text}
+            # The file also says where the other documents are kept.
+            said.add((case.victim, "Records"))
         elif clue.kind == cases.NOTICE:
             said.add((case.victim, LABEL[cases.NOTICE]))
         elif clue.kind == cases.ROTA:
@@ -151,7 +153,8 @@ def misquotes(world: World) -> list[str]:
     for person, line in blocks(world.notes(every)) + [
             (title, f"- {rest}.") for title, rest in suspect_parts(world, every)]:
         label, quote = line[2:].removesuffix(".").split(": ", 1)
-        kind = next(k for k, name in LABEL.items() if label.startswith(name))
+        kind = cases.FILE if label == "Records" else next(
+            k for k, name in LABEL.items() if label.startswith(name))
         texts = [t.description for t in world.things
                  if t.name.rstrip("0123456789") == kind and person in t.description
                  and all(part in t.description for part in label.split(", ")[1:])]
@@ -487,3 +490,47 @@ def test_a_note_shown_by_no_flag_is_refused():
 def test_a_motive_without_its_few_words_is_refused():
     with pytest.raises(ValueError, match="only a motive"):
         one_room(Note(0, "Judicial file: wanted the flat", 0, MOTIVE)).check()
+
+
+# --- fair play: the signposts ---------------------------------------------------------
+
+SIGNPOST = re.compile(r"^(The|A) [\w' ]+ for the night of the \d+th is kept "
+                      r"(at|on) [\w' ]+$")
+DECIDING = (cases.ROSTER, cases.STATEMENT, cases.NOTE, cases.LOG, cases.ROTA)
+
+
+def test_every_alibi_and_breaking_document_is_signposted_in_one_shape(db):
+    for seed in range(40):
+        case = cases.generate(db, seed)
+        kinds = {c.kind for c in case.clues} & set(DECIDING)
+        assert len(case.signposts) == len(kinds), seed
+        assert all(SIGNPOST.match(line) for line in case.signposts), (seed, case.signposts)
+        file = next(c.text for c in case.clues if c.kind == cases.FILE)
+        assert all(line in file for line in case.signposts), seed
+
+
+def test_a_signpost_depends_on_the_kinds_of_document_and_the_day_alone(db):
+    """Not on who the killer is or where they live or work, so the killer's
+    document is signposted in exactly the words of an innocent's."""
+    for seed in range(40):
+        case = cases.generate(db, seed)
+        assert case.signposts == cases.signposts({c.kind for c in case.clues}, case.day)
+        said = " ".join(case.signposts)
+        assert not any(s.name in said for s in case.circle), seed
+
+
+def test_signposts_say_where_and_never_what_a_document_proves(db):
+    case = cases.generate(db, 3)
+    said = " ".join(case.signposts)
+    for clue in case.clues:
+        if clue.quote and clue.kind != cases.NOTICE:
+            assert clue.quote not in said
+
+
+def test_the_notebook_shows_the_signposts_once_the_file_is_read(shapes):
+    case, world = shapes["duty list"]
+    unread = world.notes(flags_for(world, {"notice"}))
+    assert not any(line.startswith("- Records") for _, line in blocks(unread))
+    read = world.notes(flags_for(world, {"file"}))
+    assert [line for _, line in blocks(read) if line.startswith("- Records")] == [
+        f"- Records: {line}." for line in case.signposts]

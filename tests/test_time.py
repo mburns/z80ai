@@ -1,7 +1,7 @@
 """`TIME`, `WAIT`, and the bell: the clock, said out loud.
 
 `TIME` is not a turn. `WAIT UNTIL` is waiting turn by turn - never cheaper,
-stopping on anything that prints - so it reaches only states the single
+stopping on a rule that prints or moves, not on the bell - so it reaches only states the single
 `WAIT` reaches, and `explore` does not enumerate it. The bell is the narrator
 telling the player a changeover happened: in full the first time, one line
 after, from the room and the hour, and naming no person. `libtime` is the
@@ -386,21 +386,64 @@ def test_a_restore_does_not_teach_the_lesson_twice():
     assert "comes off" in out or "files in" in out
 
 
-def test_a_journey_stops_at_the_bell_and_describes_where_it_stopped():
-    world = bell_world()
+def deep_world(bells: bool = True) -> World:
+    """`bell_world` with a stair down to Level 39."""
+    world = bell_world(bells)
     above = L2
     for n in range(3, 40):
         world.rooms[above].exits["DOWN"] = len(world.rooms)
         world.rooms.append(Room(f"Level {n}", f"Landing {n}.", {"UP": above}))
         above = len(world.rooms) - 1
     world.check()
-    out, _ = play(world, "go to level 39")
-    # Level 1 to the 31st landing is 30 steps, and the 31st command ticks
-    # the clock from 31 to 32: the bell, and the journey stops where it is.
+    return world
+
+
+def test_a_journey_says_the_bell_and_walks_on_to_where_it_was_going():
+    out, _ = play(deep_world(), "go to level 39")
+    # Level 1 to the 31st landing is 30 steps, and the 31st command ticks the
+    # clock from 31 to 32: the bell, said on that landing, and the journey
+    # goes on to Level 39.
     assert screen(out, "go to level 39") == (
         "A bell rings through the stairwell: the changeover. Boots on the "
-        "stair, and the Cafeteria will be full for the next hour. Level 32 "
-        "Landing 32.")
+        "stair, and the Cafeteria will be full for the next hour. On the "
+        "stair you passed First Shift, coming on. Level 39 Landing 39.")
+
+
+def test_a_journey_across_a_bell_lands_where_walking_lands(tmp_path):
+    steps = ["down"] * 38
+    _, walked = play(deep_world(), *steps, "save")
+    _, travelled = play(deep_world(), "go to level 39", "save")
+    assert travelled.files["SILO1.SAV"] == walked.files["SILO1.SAV"]
+
+
+def test_the_reference_reaches_the_same_state_with_or_without_the_bell():
+    import libtravel
+    world = deep_world()
+    state = world.start_state()
+    path = libtravel.route(world, state.here, len(world.rooms) - 1)
+    clock = state.turn + 1
+    plain = libtravel.journey(world, state, path)
+    belled = libtravel.journey(world, state, path, clock=clock,
+                               bells=libtime.Bells(world))
+    assert not belled.stopped and belled.path == path
+    assert belled.state == plain.state
+    assert len(belled.heard) == 1 and belled.heard[0].startswith("A bell rings")
+
+
+def test_a_journey_still_stops_where_a_rule_prints():
+    world = deep_world()
+    world.rules.append(Rule(when=[(libworld.C_TURN, 10)],
+                            then=[(libworld.A_PRINT, 0, 0)]))
+    out, _ = play(world, "go to level 39")
+    assert screen(out, "go to level 39") == "The siren sounds. Level 11 Landing 11."
+
+
+def test_wait_until_says_the_bell_and_waits_on():
+    out, _ = play(bell_world(), "wait until 1500")
+    assert screen(out, "wait until 1500") == (
+        "Time passes. A bell rings through the stairwell: the changeover. Boots "
+        "on the stair, and the Cafeteria will be full for the next hour. "
+        "It is 1500. The next changeover is at 2200.")
 
 
 def test_a_plain_move_reads_no_card():
