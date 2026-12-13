@@ -154,7 +154,8 @@ def _who_door(world: World, state: _State, line: str, part: int,
         return -1, Reply(nobody, state)
     who = found[0]
     if who.door is None or world.doors[who.door].room != state.here:
-        return -3, Reply(world.where_said(who), state)
+        # Where a door is, by address, is no turn; where somebody lives is.
+        return -3, Reply(world.where_said(who), None if who.addr else state)
     return who.door, who.title
 
 
@@ -180,7 +181,7 @@ def ask(world: World, state: _State, command: str) -> Reply:
     _, w2, w3 = split3(command)
     if not w2:
         return Reply("Who do you want to ask?", state)
-    door = door_here(world, state.here, w2)
+    door = None if libworld.names_level(command) else door_here(world, state.here, w2)
     if door is None:
         door, title = _who_door(world, state, command, 0, _nobody(w2))
         if isinstance(title, Reply):
@@ -191,6 +192,8 @@ def ask(world: World, state: _State, command: str) -> Reply:
                     [w.upper() for w in command.split(" ")[1:]]:
                 return Reply(ASK_FORM, None)
             return title
+        if not title:                # an address, and nobody behind it
+            return Reply("Nobody answers.", state)
         after = libworld.phrase_of(command, 1)
         w3 = after.split(" ")[0][:MAX_WORD_LEN] if after else ""
     else:
@@ -213,7 +216,7 @@ def ask(world: World, state: _State, command: str) -> Reply:
         if not subject:
             return Reply("The screen has nothing to say about that.", state)
         return _whom(world, state, who, subject)
-    other = door_here(world, state.here, w3)
+    other = None if libworld.names_level(command) else door_here(world, state.here, w3)
     if other is not None:
         subject = world.doors[other].subject
         if subject is None:          # an empty flat names nobody
@@ -227,6 +230,8 @@ def ask(world: World, state: _State, command: str) -> Reply:
         if len(libworld.name_words(typed)) < 2:
             return Reply(f"I do not know the word '{w3}'.", state)
         return _whom(world, state, who, typed)
+    if not found[0].title:           # an address says whose it is only at its door
+        return Reply("The screen has nothing to say about that.", state)
     return _whom(world, state, who, found[0].title)
 
 
@@ -257,7 +262,7 @@ def show(world: World, state: _State, command: str) -> Reply:
         return Reply(SHOW_WHOM, state)
     if not world.doors:
         return Reply(NO_DOORS, state)
-    door = door_here(world, state.here, w3)
+    door = None if libworld.names_level(command) else door_here(world, state.here, w3)
     named: str | None = None
     if door is None:
         door, title = _who_door(world, state, command, libworld.AFTER_THING,

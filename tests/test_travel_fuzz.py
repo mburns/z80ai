@@ -111,8 +111,34 @@ def phrase(r: random.Random, w: World) -> str:
                r.choice(["down", "up", "north", "d"]), "zz qq", "morris"]
     if titles:
         title = r.choice(titles).split()
-        choices += [" ".join(title), title[-1], f"{title[0]} {title[-1]}"]
+        choices += [" ".join(title), title[-1], f"{title[0]} {title[-1]}",
+                    f"{' '.join(title)}'s door", f"{title[0]} {title[-1]}'S DOOR"]
+    if w.doors:
+        choices += addresses(r, w)
     return "go " + r.choice(["to ", "to the ", "", ""]) + r.choice(choices)
+
+
+def addresses(r: random.Random, w: World) -> list[str]:
+    """One door of the world said every way an address is said, a level
+    that is sometimes wrong, and the mark with and without its ring."""
+    door = r.choice(w.doors)
+    level = int(libworld.ring_level(w.rooms[door.room].name) or 0)
+    level += r.choice([0, 0, 0, 1])
+    mark = door.name.lower()
+    head, tail = mark[:-1], mark[-1]
+    return [f"{level} {mark}", f"{level} {head} {tail}", f"{mark} on level {level}",
+            f"level {level} {mark}", f"{head} {tail}", f"{mark} on level",
+            f"{level}   {head}  {tail}", mark]
+
+
+def answer(r: random.Random, w: World) -> str:
+    """A line that may answer a tie: a level, `level N`, a word of a title or
+    a room, or nothing it fits."""
+    levels = [libworld.ring_level(room.name) or "0" for room in w.rooms]
+    words = [x for room in w.rooms for x in room.name.replace(",", "").split()]
+    words += [x for d in w.doors for x in (d.subject or "zz").split()]
+    pick = r.choice(levels if r.random() < .6 else [str(r.randint(1, 30)), "zz", *words])
+    return r.choice([pick, f"level {pick}", f"the {pick}", f"{pick}  "])
 
 
 # --- the whole reply, from the model -----------------------------------------------
@@ -183,7 +209,7 @@ def predict(w: World, state: _State, command: str,
     if there is None:
         return [f"Nobody can tell you where {place.found[0].title} lives."], state, clock
     if there == state.here:
-        return [buildtravel.MESSAGES["GS_THERE"]], state, clock
+        return [libtravel.already_there(w, place.found[0])], state, clock
     path = libtravel.route(w, state.here, there)
     if path is None:
         return [buildtravel.MESSAGES["GS_NOWAY"]], state, clock
@@ -204,11 +230,23 @@ def mismatches(seed: int, commands: int) -> list[tuple[str, str, str]]:
     clock = 1                             # the opening pass has ticked once
     typed: list[str] = []
     predicted: list[str] = []
+    asked: libtravel.Pending | None = None
     for _ in range(commands):
         roll = r.random()
         command = ("take notice" if roll < .05 and state.where[0] == state.here
-                   else "look" if roll < .25 else phrase(r, w))
-        want, state, clock = predict(w, state, command, clock)
+                   else "look" if roll < .25 else
+                   answer(r, w) if asked and roll < .7 else phrase(r, w))
+        # After a tie asked back, the next line is first tried as its answer;
+        # a line that is no answer and no command is not one to type.
+        effective = command
+        if asked:
+            effective = libtravel.answer(w, asked, command, state.here,
+                                         state.flags) or command
+            if effective == command and command.split()[0] not in ("go", "look", "take"):
+                command = effective = phrase(r, w)
+        want, state, clock = predict(w, state, effective, clock)
+        asked = (libtravel.pend(effective, 0, True)
+                 if want[0].startswith("Which ") else None)
         typed.append(command)
         predicted.append(" ".join(" ".join(want).split()))
     host = AgonHost(stdin=[*typed, "quit"], files={})

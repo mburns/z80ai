@@ -182,6 +182,18 @@ def test_go_to_completes_a_place_and_show_completes_only_what_is_carried():
     assert (place, none, held) == ("go to records office ", "drop fi", "drop file ")
 
 
+def test_go_to_offers_the_marks_on_this_ring_and_none_from_the_stair():
+    world = small_world()
+
+    _, on_the_ring = typed(world, ["west"], "go to 70" + TAB)
+    _, on_the_stair = typed(world, [], "go to 70" + TAB)
+    listed, _ = typed(world, ["west"], "go to 60" + TAB + TAB)
+
+    assert on_the_ring == "go to 700a "
+    assert on_the_stair == "go to 70"
+    assert "600a" in listed.lower() and "601a" in listed.lower()
+
+
 def test_take_completes_what_is_lying_here_and_not_what_is_elsewhere():
     world = small_world()
 
@@ -281,7 +293,8 @@ def test_did_you_mean_is_not_a_turn_and_a_word_nobody_is_near_is():
 def test_help_and_a_verb_says_its_forms_with_an_example_from_this_world():
     out = said(small_world(), "help knock")
 
-    assert "KNOCK on a door here, or on somebody by name. Example: KNOCK 9000A" in out
+    assert ("KNOCK on a door here, or on somebody by name; a door elsewhere is "
+            "named by its address, as 47 430A. Example: KNOCK 9000A") in " ".join(out.split())
 
 
 def test_help_with_no_verb_or_a_word_that_is_none_is_the_manual():

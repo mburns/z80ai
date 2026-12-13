@@ -357,6 +357,7 @@ Level 66, the ring
 The corridor runs all the way round the stair: 72 doors on 3 rings, a number
 painted on every one. The stair is east.
 You can see note2.
+People's homes are not for entering; KNOCK a door by its mark.
 
 > take note2
 Taken.

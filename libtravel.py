@@ -100,12 +100,14 @@ from libtime import Bells
 from libworld import (
     DIRECTIONS,
     FULL,
+    MAX_INPUT_LEN,
     NOISE_WORDS,
     World,
     _State,
     match_name,
     name_words,
     phrase_of,
+    phrase_span,
     ranked,
 )
 
@@ -195,11 +197,12 @@ def check_levels(world: World) -> None:
 
 
 class Place(NamedTuple):
-    """A destination: what it is called, and its room - None for somebody
-    with no door."""
+    """A destination: what it is called, its room - None for somebody
+    with no door - and the door the phrase came to, if it came to one."""
 
     title: str
     room: int | None
+    door: int | None = None
 
 
 class Destination(NamedTuple):
@@ -223,25 +226,87 @@ def destination(world: World, typed: str, here: int,
     """
     if not name_words(typed):
         return Destination(None, 0, [])
-    rooms = [(kind, room.name, Place(room.name, index))
-             for index, room in enumerate(world.rooms)
-             if (kind := match_name(room.name, typed))]
+    # The room the player is in first, so that a tie names it if it fits.
+    order = [here, *(i for i in range(len(world.rooms)) if i != here)]
+    rooms = [(kind, world.rooms[index].name, Place(world.rooms[index].name, index))
+             for index in order if (kind := match_name(world.rooms[index].name, typed))]
     count, found = ranked(rooms)
     if count:
         return Destination(ROOM, count, found)
     if len(name_words(typed)) == 1:
-        # Room by room, as `DOORTAB` is laid out, and in order within one.
+        # A door on this ring is no tie: it is here. Otherwise room by room,
+        # as `DOORTAB` is laid out, and in order within one.
         doors = [(FULL, world.rooms[door.room].name,
-                  Place(world.rooms[door.room].name, door.room))
-                 for door in sorted(world.doors, key=lambda d: d.room)
+                  Place(world.rooms[door.room].name, door.room, index))
+                 for index, door in sorted(enumerate(world.doors),
+                                           key=lambda x: (x[1].room != here, x[1].room))
                  if door.name.upper() == typed]
-        count, found = ranked(doors)
+        count, found = ranked(doors[:1] if doors and doors[0][2].room == here else doors)
         if count:
             return Destination(DOOR, count, found)
     count, people = world.resolve(typed, here, flags)
     return Destination(NAME if count else None, count, [
         Place(who.title, None if who.door is None
-              else world.doors[who.door].room) for who in people])
+              else world.doors[who.door].room, who.door) for who in people])
+
+
+class Pending(NamedTuple):
+    """A tie asked back, waiting for its answer: the line that asked, the
+    name it held (normalised), where in the line that name was, and whether
+    it is resolved as `GO TO` resolves a place or as a verb resolves a
+    person. `TIE_ARM` on the device."""
+
+    line: str
+    phrase: str
+    span: tuple[int, int]
+    place: bool
+
+
+def pend(line: str, part: int, place: bool) -> Pending:
+    """The tie `line` asked, about the name in `part` of it."""
+    return Pending(line, phrase_of(line, part), phrase_span(line, part)[1], place)
+
+
+def answer(world: World, tie: Pending, line: str, here: int,
+           flags: tuple[int, ...]) -> str | None:
+    """The line to run instead, if `line` answers the question `tie` asked.
+
+    An answer is whatever, put before the name asked about or on its own,
+    makes it fit exactly one: `47` for `430A` is `47 430A`, `lisa` for
+    `Morris` is `lisa Morris`, `level 3` for `level` is `Level 3`. It is
+    written over the name in the line that asked, so `ask morris about x`
+    is asked again whole. Anything that fits one thing or none is not an
+    answer and is read as a command, as it always was. `TIE_ANSWER`.
+    """
+    said = phrase_of(line, 0, verbed=False)
+    if not said:
+        return None
+    for typed in (f"{said} {tie.phrase}" if tie.phrase else said, said):
+        if len(typed) > MAX_INPUT_LEN:
+            continue
+        if tie.place:
+            fits = destination(world, typed, here, flags).fits
+        else:
+            fits = world.resolve(typed, here, flags)[0]
+        if fits == 1:
+            start, end = tie.span
+            new = tie.line[:start] + typed + tie.line[end:]
+            return new if len(new) <= MAX_INPUT_LEN else None
+    return None
+
+
+THERE = "You are already there."
+
+
+def already_there(world: World, place: Place) -> str:
+    """What `GO TO` says of a place the player is standing in: where the door
+    is, if it was a door, and what to do about it. `GT_THERE`."""
+    if place.door is None:
+        return THERE
+    door = world.doors[place.door]
+    mark = door.name.upper()
+    owner = f"{door.subject}'s door, {mark}," if door.subject else f"The door {mark}"
+    return f"{owner} is here on the ring. KNOCK {mark} to call."
 
 
 def route(world: World, here: int, there: int) -> list[int] | None:

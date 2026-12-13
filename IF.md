@@ -140,7 +140,7 @@ the only thing it can do.
 | `SEALED[]` | which records the archive is declining — **1 byte a topic, in RAM** |
 | `ALTERED[]` | which records it is serving rewritten — **1 byte a topic, in RAM** |
 | `ACCUSED` | whether the one accusation has been made — **1 byte, in RAM** |
-| `LESSON` | whether the first changeover has been told in full — **1 byte, in RAM, only in a world with `bells`** |
+| `LESSON` | whether the first changeover has been told in full, and the first ring stood on — **1 byte, two bits, in RAM, only in a world with `bells`** |
 | `PWHERE[]` | where each person is now — **1 byte each, in RAM** |
 | `HEARD[]` | what each of a case's people has been asked — **1 byte a name, in RAM, only with an interview** |
 
@@ -1328,6 +1328,73 @@ one or two that pass normalised and compared. One word costs twice that,
 because the last word of every title has to be found before it can be
 ruled out. The fourteen bytes are the tie's line going to `SILO.ASK`. A
 plain move still reads and writes nothing.
+
+### A door has an address, and a tie has an answer
+
+The documents print a dwelling as `47 430 A`, and the first local play-test
+(#129, three seeds) stopped at that wall on every seed: no verb took what the
+game printed. Issue #172.
+
+```
+> go to 430a
+Which 430a: Level 2, the ring, Level 5, the ring, Level 8, the ring, Level 10,
+the ring or somewhere else?
+> 47
+Level 47, the ring
+...
+> go to 430a
+The door 430A is here on the ring. KNOCK 430A to call.
+> east
+> knock 47 430 a
+430A is on Level 47, the ring.
+```
+
+**An address is a door.** `47 430 A`, `47 430A`, `level 47 430A`, `430A on
+level 47` and - on that ring - `430 A` are one door: the room whose name
+begins `Level 47` and the mark the other words run together make. It is
+tried before any name, in `WHO_SEEK` on the device and `World.resolve` in the
+reference, so every verb that takes a door takes it: `KNOCK`, `ASK`,
+`ACCUSE`, `SHOW ... TO`, and `GO TO`, which walks there. Level numbers are
+compared as written (`047` is not `47`), and one word is never an address:
+`430A` is a door mark, and the verbs' own tables already read it.
+
+**`430A on level 47` is read before `430A`.** A verb tries its own door table
+on its first word, and this ring may have a `430A` of its own, so a line that
+says `ON LEVEL` is not given to it (`AD_ONLEVEL`, `libworld.names_level`):
+`accuse 430a on level 10` on a ring with a `430A` of its own was a way to
+spend the one accusation on the wrong household.
+
+**Away from its ring an address says where the door is, and no more.** `430A
+is on Level 47, the ring.` It is not a turn, and the accusation is kept. It
+does not say who lives there: the household is told at the door, as it is
+beside it, and an address reaches every ring - so what it says is what `GO
+TO 430A` already did, which lists every ring that has the mark. `WAIT UNTIL
+... IS HOME` takes a name and not an address (`WHO_SEEKN`).
+
+**Already there says what to do.** `GO TO` a door, an address or a person
+whose door is on this ring is not a tie and not an error: `Eric Morris's door,
+430A, is here on the ring. KNOCK 430A to call.` `Eric Morris's door` is a
+name too: a trailing `'S DOOR` is dropped from the phrase (`POSSESSIVE_DOOR`).
+And the room the player stands in is first in a tie of rooms, so the list
+includes it if it fits.
+
+**The line after a tie is first tried as its answer.** `Which Morris: Lisa V.
+Morris or Kevin P. Morris?` - `kevin`. An answer is whatever, put before the
+name asked about or on its own, makes it fit exactly one: `47` for `430A` is
+`47 430A`, which is a ring the list may not even show. It is written over the
+name in the line that asked, so `ask morris about 600a` is asked again whole
+(`TIE_ARM` keeps the line and where the name was in it, which `WHO_PHRASE`
+leaves; `TIE_ANSWER` runs on every line before it is split). Anything that
+does not make one fit is a command, as it always was, and a tie is answered
+once. `libtravel.answer` is the reference, and the two fuzz tests draw
+answers at random.
+
+**A home is knocked on.** The first time the player stands on a room with
+doors on it, one line after the room: `People's homes are not for entering;
+KNOCK a door by its mark.` It is the second bit of `LESSON`, the byte the bell
+already costs, so a save is no longer. `World.ring_lesson`, which needs
+`bells`, is on in every generated case, and `case7.txt` differs by that line.
+`HELP` says it too, and Tab after `GO` offers the marks on this ring.
 
 ## The stair costs time, not keystrokes
 
