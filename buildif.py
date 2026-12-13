@@ -37,6 +37,7 @@ from pathlib import Path
 import buildcomplete
 import buildinterview
 import buildnotes
+import buildtime
 import buildtravel
 import buildwho
 import libagonio
@@ -149,6 +150,11 @@ V_SHOW = V_SUSPECTS + 1
 #: Its id is far from the run above so that a verb added to it moves nothing, and
 #: it is tested before the chain, where it costs every command two instructions.
 V_WHAT = 0xF0
+#: The clock, said (`buildtime`). `TIME` is not a turn; `WAIT` is, and
+#: `WAIT UNTIL` is turns until a target is met. Past `NOTES`, `SUSPECTS` and
+#: `SHOW`, so a move still pays no more instructions to reach `GO`.
+V_TIME = V_SHOW + 1
+V_WAIT = V_TIME + 1
 
 #: Stack margin below the top of SRAM, matching every other Agon build here.
 STACK_MARGIN = 0x1000
@@ -178,7 +184,8 @@ def _words(world: World) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
               ("SAVE", V_SAVE), ("RESTORE", V_RESTORE), ("LOAD", V_RESTORE),
               ("KNOCK", V_KNOCK), ("ACCUSE", V_ACCUSE), ("HELP", V_HELP),
               ("GO", V_GO), ("NOTES", V_NOTES), ("SUSPECTS", V_SUSPECTS),
-              ("SHOW", V_SHOW), ("WHAT", V_WHAT), ("?", V_WHAT)]
+              ("SHOW", V_SHOW), ("TIME", V_TIME), ("WAIT", V_WAIT),
+              ("WHAT", V_WHAT), ("?", V_WHAT)]
 
     nouns = [(thing.name.upper(), index)
              for index, thing in enumerate(world.things)]
@@ -294,7 +301,7 @@ def emit_dispatch(b: EZ80Builder, quit_label: str) -> None:
     b.ld_de_label("W1")
     b.ld_a_mem_label("W1LEN")
     b.call("LOOKUP")
-    b.jr_c("BADVERB")
+    b.jp_c("BADVERB")
     b.ld_mem_label_a("VERB")
 
     b.cp_n(V_WHAT)
@@ -333,6 +340,10 @@ def emit_dispatch(b: EZ80Builder, quit_label: str) -> None:
     b.label("PAST_GO")
     b.cp_n(V_SHOW)
     b.jp_z("DO_SHOW")
+    b.cp_n(V_TIME)
+    b.jp_z("DO_TIME")
+    b.cp_n(V_WAIT)
+    b.jp_z("DO_WAIT")
     b.jp("NB_VERB")
 
     b.label("DO_LOOK")
@@ -367,7 +378,8 @@ def emit_reset(b: EZ80Builder, world: World) -> None:
 
 
 def emit_world_routines(b: EZ80Builder, world: World,
-                        ask_label: str, testify_label: str | None = None) -> None:
+                        ask_label: str, testify_label: str | None = None,
+                        away_label: str | None = None) -> None:
     """Everything a turn needs, and nothing about how the program starts.
 
     Split out so the oracle binary can hold a world as well. That direction
@@ -385,6 +397,11 @@ def emit_world_routines(b: EZ80Builder, world: World,
     in `TS_WHOBUF` and `TS_WHOMBUF`: the card's testimony in a merged binary
     with a name index, and otherwise a stub emitted here that says nobody
     answers - which is true of every door in a world with no card.
+
+    `away_label` is where `WAIT UNTIL <name> IS HOME` asks the card whether
+    the household is out - the check `ASK` makes, `PR_AWAY` - and is given
+    only where the card has one; otherwise the wait reads the rota
+    (`buildtime`).
     """
     if testify_label is None:
         testify_label = "TS_NOCARD"
@@ -426,6 +443,7 @@ def emit_world_routines(b: EZ80Builder, world: World,
     buildnotes.emit_routines(b, V_SUSPECTS)
     buildinterview.emit_routines(b, world)
     buildcomplete.emit_routines(b, world)
+    buildtime.emit_routines(b, world, away_label)
 
 
 def emit_world_tables(b: EZ80Builder, world: World) -> None:
@@ -437,6 +455,7 @@ def emit_world_tables(b: EZ80Builder, world: World) -> None:
     buildnotes.emit_tables(b, world)
     buildinterview.emit_tables(b, world)
     buildcomplete.emit_tables(b, world, {word for word, _ in verbs})
+    buildtime.emit_tables(b, world)
 
 
 def emit_world_ram(b: EZ80Builder, world: World,
@@ -454,6 +473,7 @@ def emit_world_ram(b: EZ80Builder, world: World,
     buildnotes.emit_ram(b)
     buildinterview.emit_ram(b)
     buildcomplete.emit_ram(b)
+    buildtime.emit_ram(b)
 
 
 def _ldptr(b: EZ80Builder) -> None:
@@ -1562,6 +1582,8 @@ def _emit_rules(b: EZ80Builder, world: World) -> None:
     b.ld_hl_mem_label("CLOCK")
     b.inc_hl()
     b.ld_mem_label_hl("CLOCK")
+    if world.bells:
+        b.jp("BELL_RING")            # a changeover, said
     b.ret()
     if not world.rules:
         return
@@ -2134,6 +2156,10 @@ MESSAGES: dict[str, str] = {
         "Casebook: NOTES lists what the documents you have picked up say, "
         "by person; SUSPECTS, once you know who they are, each one's motive "
         "and alibi. Neither is a turn.\n"
+        "Time: TIME says the hour and when the next changeover is, and is not "
+        "a turn. WAIT lets one turn pass; wait until the changeover, until "
+        "0600, or until Morris is home, and the turns pass one by one, "
+        "stopping if something happens.\n"
         "SAVE and RESTORE, with a slot 1 to 9. HELP, this; HELP and a verb "
         "says how that verb is used. QUIT.\n"
         "WHAT, or ?, lists what makes sense here and is not a turn. Tab "
@@ -3109,6 +3135,11 @@ def _emit_ram(b: EZ80Builder, world: World, shared_console: bool = False) -> Non
     # it back - the genre gives a detective one and this is where it lives.
     b.label("ACCUSED")
     b.db(0)
+    # Whether the first changeover has been told in full: overlay, so a
+    # restore does not teach the lesson twice.
+    if world.bells:
+        b.label("LESSON")
+        b.db(0)
     b.label("PWHERE")
     b.ds(max(1, len(world.people)))
     # What each person of a case has been asked (`buildinterview`), last so

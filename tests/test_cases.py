@@ -627,3 +627,45 @@ def test_the_baseline_is_a_guess_and_says_so(db):
     report = cases.baseline(db, seeds=12)
     assert "the spouse did it" in report
     assert "refused" in report
+
+
+# --- the bell (#161) ----------------------------------------------------------------
+
+
+def test_every_case_world_rings_the_bell(world):
+    assert frozenset(cases.SHAPES) == cases.BELLED
+    assert world.bells
+
+
+def test_the_narrator_names_nobody_in_the_case(world, case):
+    """The cue and the lesson, in every room and at every changeover, share no
+    word with the name of anybody the case holds: the circle, the victim, and
+    everybody a door or a document names."""
+    import libtime
+
+    titles = {who.title for who in world.names} | {s.name for s in case.circle}
+    titles |= {case.victim} | {d.subject for d in world.doors if d.subject}
+    parts = {part.strip(".,") for title in titles for part in title.split()}
+    assert len(titles) > 5
+    for clock in (32, 64, 96, 128):
+        for room in range(len(world.rooms)):
+            said = libtime.cue(world, room, clock).replace(".", " ").replace(";", " ")
+            assert not set(said.split()) & parts, (room, clock)
+    lesson = libtime.TEACHING.replace(".", " ").replace(",", " ").replace(":", " ")
+    assert not set(lesson.split()) & parts
+
+
+def test_waiting_for_a_suspect_away_from_the_door_says_the_same_of_everybody(world, case):
+    """The killer and an innocent are both answered 'at their door', and in the
+    same words, so the wait is no way to read a suspect's shift."""
+    import libtime
+
+    innocent = next(s.name for s in case.circle if s.name != case.killer)
+    said = []
+    for who in (case.killer, innocent):
+        command = f"wait until {who} is home"
+        out = AgonHost(stdin=[command, "quit"], files={}).run(
+            buildif.build(world).build(), max_cycles=400_000_000)
+        shown = out.replace("\r\n", "\n").split("> " + command + "\n", 1)[1]
+        said.append(" ".join(shown.split("\n> ", 1)[0].split()))
+    assert said[0] == said[1] == libtime.AT_DOOR

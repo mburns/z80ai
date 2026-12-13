@@ -24,7 +24,7 @@ import libpresence
 import libsearch
 import libworld
 from libhost import AgonHost
-from libworld import Door, Room, Rule, World
+from libworld import Door, Name, Room, Rule, World
 
 SHIFT_TITLES = list(libpresence.SHIFTS)
 #: Flat, who lives there, and which shift each works - None for no edge.
@@ -39,7 +39,7 @@ DOORS = ["600A", "630A", "660A", "690A", "720A"]
 AWAY = libpresence.AWAY
 
 
-def presence_card(out: Path):
+def presence_card(out: Path, named: bool = False):
     titles = [*SHIFT_TITLES, *(flat for flat, _ in HOUSEHOLDS),
               *(name for _, people in HOUSEHOLDS for name, _ in people)]
     doc = {t: i for i, t in enumerate(titles)}
@@ -67,6 +67,10 @@ def presence_card(out: Path):
         things=[],
         doors=[Door(0, word, f"{flat}.", subject=people[0][0])
                for word, (flat, people) in zip(DOORS, HOUSEHOLDS, strict=True)])
+    if named:
+        world.names = [Name(person, door=door, shift=shift)
+                       for door, (_flat, people) in enumerate(HOUSEHOLDS)
+                       for person, shift in people]
     game = buildwikibin.build(len(titles), "P.IDX", "P.DAT", oracle=spec,
                               world=world).build()
     files = {n: (out / n).read_bytes() for n in ("P.IDX", "P.DAT", "P.GRF", "P.NAM")}
