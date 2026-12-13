@@ -307,10 +307,10 @@ def test_with_a_ledger_any_grudge_or_debt_ever_is_a_motive(ledger_case):
 
 def test_with_a_ledger_the_file_names_every_motive_by_name(ledger_case):
     dossier = next(c.text for c in ledger_case.clues if c.kind == cases.FILE)
-    assert dossier.endswith(
+    assert (
         f"persons of interest: {NEIGHBOURS[0]}, named with the deceased in the "
         f"Dispute in Year 190, over noise through the wall; {COLLEAGUES[1]}, named with "
-        f"the deceased in the Ration loan in Year 218, over a month's rations.")
+        f"the deceased in the Ration loan in Year 218, over a month's rations.") in dossier
     assert "no motive on file" in ledger_case.sheet()
 
 

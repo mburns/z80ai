@@ -42,7 +42,8 @@ The duty list is the first: the killer is on it, and the gate log says
 where they really were. The second turns on presence (`libpresence`): the
 killer tells the deputy they were home asleep at the hour of death, and
 either their own shift had them at work - their department's rota says so
-- or, off shift, the gate log does. Every innocent's alibi has to agree
+- or, off shift, the gate log does (a case of the second shape places both, so the
+documents do not say which). Every innocent's alibi has to agree
 with their shift: the night shift was on post, the rest were home. The
 shape is the seed's parity, the way SimSilo decides night work by
 `id % 100` - no draw, so adding it moved no odd seed's case, seed 7's
@@ -270,6 +271,11 @@ class Case:
     #: Which lie, one of `SHAPES`, and the document that breaks it.
     shape: str = ON_DUTY
     breaker: str = LOG
+    #: The word of the document that breaks it, the thing a player shows.
+    breaker_word: str = "log"
+    #: Where the other documents are kept, as the Judicial file says it
+    #: (`signposts`); written once the clues are.
+    signposts: list[str] = field(default_factory=list)
 
     def survivors(self) -> set[str]:
         """Who the clues do not eliminate. Read the way a player reads them:
@@ -282,7 +288,7 @@ class Case:
     def sheet(self) -> str:
         lines = [f"seed {self.seed}: the death of {self.victim}, "
                  f"{self.department} ({self.shift}), {self.victim_flat}",
-                 f"  recorded as natural causes on the {self.day}th; it was not.",
+                 f"  recorded as natural causes on the {ordinal(self.day)}; it was not.",
                  f"  the circle ({len(self.circle)}):"]
         ledger = any(s.motive for s in self.circle)
         for s in self.circle:
@@ -523,6 +529,7 @@ def generate(db: sqlite3.Connection, seed: int) -> Case:
         if survivors != {killer.name}:
             raise Unfair(f"the clues leave {', '.join(sorted(survivors))} "
                          f"standing; a case needs one")
+        _sign(case)
         return case
     if ledger:
         raise Unfair(f"no death this year has a circle of {MIN_CIRCLE} with "
@@ -563,7 +570,7 @@ def _write_premise(case: Case) -> None:
     victim = case.victim
     case.clues.append(Clue(
         NOTICE, "notice",
-        f"Death notice, {case.day}th. {victim}, {case.department}, {case.shift}, "
+        f"Death notice, {ordinal(case.day)}. {victim}, {case.department}, {case.shift}, "
         f"of {case.victim_flat}: {FOUND}.", victim, PLACES[NOTICE], quote=FOUND))
 
     # Version 3 names everybody with a motive, by name, in one form of
@@ -603,7 +610,8 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
     the night shift was on the duty list and everybody else was home, by a
     neighbour's note - each alibi the one their shift allows. What breaks
     the killer's is their own department's rota, if the hour was their
-    shift, and the gate log if it was not."""
+    shift, and the gate log if it was not. The log and a rota for every
+    department of the circle are placed either way."""
     killer = next(s for s in case.circle if s.name == case.killer)
     night = libworld.on_duty(HOUR_OF_DEATH)
     hours = _span(NIGHT_HOURS)
@@ -613,9 +621,9 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
     said = f"home asleep at {HOUR_OF_DEATH:02d}00"
     case.clues.append(Clue(
         STATEMENT, "statement",
-        f"Statement to the deputy, the {case.day + 1}th. {killer.name} of "
+        f"Statement to the deputy, the {ordinal(case.day + 1)}. {killer.name} of "
         f"{killer.flat} says they were {said} on the night of "
-        f"the {case.day}th and heard nothing.",
+        f"the {ordinal(case.day)} and heard nothing.",
         killer.name, PLACES[STATEMENT], alibis=killer.name,
         claim=Claim(HOME, (HOUR_OF_DEATH,)), quote=said))
 
@@ -628,28 +636,6 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
                                alibis=n, claim=Claim(POST, NIGHT_HOURS))
                           for n in on_duty)
 
-    if _at_the_hour(killer) == POST:
-        assert killer.department is not None
-        rostered = sorted(s.name for s in case.circle
-                          if s.department == killer.department
-                          and _at_the_hour(s) == POST)
-        # Who the rota contradicts is worked out, not written down: everyone
-        # it puts on shift who claims to have been home.
-        home = {c.alibis for c in case.clues
-                if c.claim is not None and c.claim.where == HOME}
-        caught = [n for n in rostered if n in home]
-        if caught != [killer.name]:
-            raise Unfair(f"the rota contradicts {caught}, not the killer alone")
-        case.breaker = ROTA
-        on_shift = f"On shift {hours}"
-        case.clues.append(Clue(
-            ROTA, "rota",
-            f"Rota, {killer.department}, {libpresence.SHIFTS[night]}, week "
-            f"of the {case.day}th. {on_shift}: {', '.join(rostered)}.",
-            killer.name, killer.department, accuses=killer.name, quote=on_shift))
-    else:
-        case.clues.append(_gate_log(case, killer.name))
-
     noted = [s for s in innocents if _at_the_hour(s) == HOME]
     seen_home = "home at three in the morning"
     for index, s in enumerate(noted):
@@ -657,17 +643,104 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
         case.clues.append(Clue(
             NOTE, f"note{index + 1}",
             f"A note in a neighbour's hand: {s.name} of {s.flat} was {seen_home} "
-            f"on the {case.day + 1}th - the light was on "
+            f"on the {ordinal(case.day + 1)} - the light was on "
             f"and the door shut. Signed, the household next along.",
             s.name, f"Ring {s.floor}", alibis=s.name,
             claim=Claim(HOME, (HOUR_OF_DEATH,)), quote=seen_home))
+
+    # The gate log is placed whoever the killer is, and so is a rota for every
+    # department the circle works in, the killer's among them: a rota only for
+    # the killer's would name their department, and with it who they are.
+    # Each lists who of the circle its department had on shift at the hour.
+    on_post = _at_the_hour(killer) == POST
+    # Who a rota contradicts is worked out, not written down: everyone it
+    # puts on shift who claims to have been home.
+    home = {c.alibis for c in case.clues
+            if c.claim is not None and c.claim.where == HOME}
+    on_shift = f"On shift {hours}"
+    departments = sorted({s.department for s in case.circle if s.department})
+    for number, department in enumerate(departments, start=1):
+        rostered = sorted(s.name for s in case.circle
+                          if s.department == department and _at_the_hour(s) == POST)
+        breaks = on_post and department == killer.department
+        caught = [n for n in rostered if n in home]
+        if caught != ([killer.name] if breaks else []):
+            raise Unfair(f"the {department} rota contradicts {caught}, "
+                         f"{'not the killer alone' if breaks else 'an innocent'}")
+        if breaks:
+            case.breaker_word = f"rota{number}"
+        case.clues.append(Clue(
+            ROTA, f"rota{number}",
+            f"Rota, {department}, {libpresence.SHIFTS[night]}, week "
+            f"of the {ordinal(case.day)}. {on_shift}: "
+            f"{', '.join(rostered) or 'none of the persons of interest'}.",
+            killer.name if breaks else None, department,
+            accuses=killer.name if breaks else None, quote=on_shift))
+    case.breaker = ROTA if on_post else LOG
+    case.clues.append(_gate_log(case, killer.name))
+
+
+#: Where the file says each kind of alibi or breaking document is kept: what
+#: it is, and a place. The place is the one every case has (the Sheriff's
+#: Office, IT) or a kind of place, and never the actual ring or department: a
+#: ring with a note on it is where an innocent lives and the killer's
+#: departments are where rotas lie, so naming either would point at
+#: somebody. "Any" is for a document a case may have none of.
+KEPT: dict[str, tuple[str, str]] = {
+    ROSTER: ("Any duty list", f"at the {PLACES[ROSTER]}"),
+    STATEMENT: ("The deputy's statement", f"at the {PLACES[STATEMENT]}"),
+    NOTE: ("Any neighbour's note", "on the ring of the household it concerns"),
+    LOG: ("The gate log", f"at {PLACES[LOG]}"),
+    ROTA: ("Any department's rota", "at that department"),
+}
+
+#: The kinds each shape signposts, in every case of it whoever the killer is:
+#: the second shape places both the rota and the gate log, so neither one is
+#: a sign of who was on the night post.
+SIGNED = {ON_DUTY: (ROSTER, NOTE, LOG),
+          AT_HOME: (ROSTER, STATEMENT, NOTE, LOG, ROTA)}
+
+SHERIFF = PLACES[ROSTER]
+
+#: What the casebook calls a signpost, before it.
+SIGNPOST_LABEL = "Records"
+
+
+def ordinal(n: int) -> str:
+    """`1st`, `2nd`, `3rd`, `4th`, `11th`, `12th`, `13th`, `21st`."""
+    if n % 100 in (11, 12, 13):
+        return f"{n}th"
+    return f"{n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th') }"
+
+
+def signposts(shape: str, day: int, place: str | None = None) -> list[str]:
+    """The sentences that tell the player where the documents that decide
+    the case are kept, in the order of `KEPT` and in the same words; with
+    `place`, only those kept there. A function of the shape and the day and
+    of nothing else: not the killer, their shift or their department. Never
+    what a document says."""
+    return [f"{what} for the night of the {ordinal(day)} is kept {where}"
+            for kind, (what, where) in KEPT.items()
+            if kind in SIGNED[shape] and place in (None, PLACES.get(kind))]
+
+
+def _sign(case: Case) -> None:
+    """Put the signposts in the Judicial file, which the death notice already
+    points the player at, and in the case. The death notice, which is where
+    the player starts, also says where the Sheriff's Office keeps its own."""
+    case.signposts = signposts(case.shape, case.day)
+    file = next(c for c in case.clues if c.kind == FILE)
+    file.text += "".join(f" {line}." for line in case.signposts)
+    notice = next(c for c in case.clues if c.kind == NOTICE)
+    notice.text += "".join(f" {line}." for line in signposts(
+        case.shape, case.day, SHERIFF))
 
 
 def _roster(case: Case, on_duty: list[str]) -> Clue:
     """The duty list, the same in both shapes: the night shift's hours."""
     posted = f"on post from {_span(NIGHT_HOURS)}"
     return Clue(ROSTER, "roster",
-                f"Duty list, night of the {case.day}th, all departments. Logged "
+                f"Duty list, night of the {ordinal(case.day)}, all departments. Logged "
                 f"{posted}: {', '.join(on_duty)}. Signed by the dispatcher.",
                 None, PLACES[ROSTER], quote=posted)
 
@@ -677,7 +750,7 @@ def _gate_log(case: Case, killer: str) -> Clue:
     level. The casebook's line is the level and the entry without the name."""
     return Clue(LOG, "log",
                 f"Stair gate log, Level {case.victim_floor}, night of the "
-                f"{case.day}th. {GATE_TIME}: {killer}, {GATE_SAW}.",
+                f"{ordinal(case.day)}. {GATE_TIME}: {killer}, {GATE_SAW}.",
                 killer, PLACES[LOG], accuses=killer,
                 quote=f"Level {case.victim_floor}, {GATE_TIME}, {GATE_SAW}")
 
@@ -758,7 +831,7 @@ def _write_clues(rng: Random, case: Case) -> None:
         case.clues.append(Clue(
             NOTE, f"note{index + 1}",
             f"A note in a neighbour's hand: {s.name} of {s.flat} was {home} "
-            f"on the {case.day}th. The light was on and the door shut. "
+            f"on the {ordinal(case.day)}. The light was on and the door shut. "
             f"Signed, the household next along.",
             s.name, f"Ring {s.floor}", alibis=s.name, quote=home))
 
@@ -830,7 +903,7 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
     world.goal = [(libworld.C_FLAG, f) for f in found] + [
         (libworld.C_FLAG, world.won), (libworld.C_NFLAG, world.lost)]
     world.messages.append(
-        f"The {case.day + 3}th. Judicial closes the file on {case.victim}: "
+        f"The {ordinal(case.day + 3)}. Judicial closes the file on {case.victim}: "
         f"natural causes, as recorded. Whatever you found stays found, and "
         f"unheard.")
     world.check()
@@ -929,6 +1002,10 @@ def casebook(case: Case, names: list[libworld.Name], emitted: list[Clue],
 
     notice = papers[NOTICE]
     notes = [libworld.Note(0, _line(notice), flag[notice.word])]
+    # Where the rest are kept, which the file says: under the victim, who is
+    # nobody's alibi, once the file is read.
+    notes.extend(libworld.Note(0, f"{SIGNPOST_LABEL}: {line}", known)
+                 for line in case.signposts)
     for index, s in enumerate(case.circle, start=1):
         assert names[index].title == s.name
         # Only those the file names, in the file's words; in version 3 the

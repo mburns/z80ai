@@ -193,7 +193,7 @@ def _go(p: Plan, room: int) -> None:
         return
     if p.travel:
         # One command, where the room's own name takes the player there. A
-        # journey something stopped part way - a bell, a rule that prints -
+        # journey something stopped part way - a rule that prints -
         # is begun again where it stopped, a few times, and then finished on
         # foot.
         command = f"go to {p.world.rooms[room].name.lower()}"

@@ -25,8 +25,9 @@ is read off the card and the rules do not run.
 
 `WAIT` is one turn: a rule pass and a tick, as `LOOK` is without the
 description. `WAIT UNTIL` repeats it - the same `RULES_RUN` a step takes -
-until the target is met, and it stops early on anything that prints or
-moves the player, as a `GO TO` journey does (`libtravel`). The target is:
+until the target is met, and it stops early on a rule that prints or moves
+the player, as a `GO TO` journey does (`libtravel`). The bell is neither: it
+changes no state, so a wait or a journey says it and carries on. The target is:
 
     the changeover   the clock reaches the next shift's start
     0600             the hour, a quarter-hour multiple, on the clock
@@ -79,7 +80,8 @@ CHANGEOVER_TURNS = libworld.SHIFT_HOURS * libworld.TURNS_PER_HOUR
 
 #: The pseudo-opcode a bell has in a `said` list - `(op, arg)` as
 #: `World._settle` collects them - with `arg` an index into `Bells.lines`.
-#: It is a print: a journey or a wait stops on it.
+#: It is narration, not a rule's print: a journey or a wait says it and goes on,
+#: so it is kept in `said` only to be printed in order.
 BELL = 99
 
 #: What a room is, for what the bell says there.
@@ -341,7 +343,7 @@ def wait(world: World, state: _State, command: str, clock: int,
     """`command`, a `wait` of some kind, taken in `state` with the device's
     clock at `clock` - the number of ticks it has made, which is the model's
     `state.turn` plus one. `bells` carries the lesson across commands; with
-    none the wait still stops on a bell, and says nothing of it. `out` is
+    none the wait says nothing of a bell, and does not stop on it. `out` is
     the knock a wait for somebody to be home makes (`met`)."""
     here = state.here
     until = parse(world, command, here, state.flags)
@@ -364,7 +366,7 @@ def wait(world: World, state: _State, command: str, clock: int,
         clock += 1
         line = heard.ring(state.here, clock)
         steps.append(Step(state, said, line))
-        if until is None or said or line or met(world, until, clock, out):
+        if until is None or said or met(world, until, clock, out):
             break
     return Waited([PASSES], steps, None if until is None else time_line(clock),
                   state)

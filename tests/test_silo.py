@@ -1875,6 +1875,8 @@ def test_v3_the_file_names_every_motive_alike_and_in_name_order(v3_cases):
 
     for case in v3_cases:
         dossier = next(c.text for c in case.clues if c.kind == cases.FILE)
+        # The signposts follow the motives, and name no one.
+        dossier = dossier.removesuffix("".join(f" {line}." for line in case.signposts))
         named = [s for s in case.circle if s.motive]
         assert [s.name for s in named] == sorted(s.name for s in named)
         assert dossier.endswith("; ".join(f"{s.name}, {s.motive}" for s in named) + ".")

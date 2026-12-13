@@ -6,8 +6,8 @@ and case people `tests/test_travel_fuzz.py` draws, with the bell on or off:
 `time`, `wait`, `wait until` the changeover, an hour (some not a quarter,
 some not an hour at all), a person at home - whole, by surname, unknown,
 a tie - and every other command that spends a turn, so the bell is held to
-ring on the tick whatever the command was, and a `go to` is held to stop
-at it.
+ring on the tick whatever the command was, and a `go to` is held to say it
+and walk on, stopping only on a rule's print or move.
 
 Each reply is predicted from the model - `libtime` for the clock and the
 bell, `libtravel` for a journey, `World._settle` for every rule pass - and
@@ -99,12 +99,13 @@ def predict_go(w: World, bells: libtime.Bells, state: _State, command: str,
     trip = libtravel.journey(w, state, path, clock=clock, bells=bells)
     text = say(w, bells, trip.state, trip.said)
     if trip.stopped:
+        text = [*trip.heard, *text]
         if not any(op == libworld.A_GOTO for op, _ in trip.said):
             text += fuzz.describe(w, trip.state, trip.state.here)
         return text, trip.state, clock + len(trip.path)
     line = [trip.encounter.line] if trip.encounter else []
-    return ([*line, *fuzz.describe(w, trip.state, there), *text], trip.state,
-            clock + len(path))
+    return ([*trip.heard, *line, *fuzz.describe(w, trip.state, there), *text],
+            trip.state, clock + len(path))
 
 
 def walked(w: World, bells: libtime.Bells, state: _State, direction: str,

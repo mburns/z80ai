@@ -45,7 +45,9 @@ one it always was.
 **A journey stops when something happens.** A rule that prints or moves the
 player mid-way stops it there, the way a deadline would have found a walker
 on that landing: the message, then where they stopped. So a deadline that
-falls mid-journey fires at the turn it would have on foot.
+falls mid-journey fires at the turn it would have on foot. The changeover bell is not a rule:
+it changes no state, so a journey says it on the landing it rang on and walks
+on (`libtime`).
 
 ## The stair as a place
 
@@ -459,6 +461,9 @@ class Journey(NamedTuple):
     #: What the last rule pass printed or did to `HERE`, as `(op, arg)` in
     #: order: the stopping step's, or the arrival's.
     said: list[tuple[int, int]]
+    #: The bells that rang on landings the journey passed through: narration,
+    #: said as they rang, before the arrival. Not a stop (`journey`).
+    heard: tuple[str, ...] = ()
 
 
 def journey(world: World, state: _State, path: list[int],
@@ -472,14 +477,18 @@ def journey(world: World, state: _State, path: list[int],
     The line is the first sighting in time: once a step passes anybody,
     later steps are not looked at.
 
-    With `bells` - which needs a real `clock` - a changeover on a step is a
-    print like any other: the journey stops on that landing (`libtime`).
+    With `bells` - which needs a real `clock` - a changeover on a step is
+    said and the journey carries on: the bell changes no state, so walking
+    on reaches the states walking would (`libtime`). A bell on the last
+    step, or the one a rule stopped on, is in `said`; the earlier ones are
+    in `heard`.
     """
     cap, clocked = world._heat_cap(), world._clock()
     table = rows(world)
     turn = state.turn + 1 if clock is None else clock
     seen: Encounter | None = None
     said: list[tuple[int, int]] = []
+    heard: list[str] = []
     for step, room in enumerate(path):
         before = state.here
         state = state._replace(here=room)
@@ -489,11 +498,17 @@ def journey(world: World, state: _State, path: list[int],
         said = []
         state = world._settle(state, cap, set(), clocked, said)
         turn += 1
+        rang = None
         if bells is not None and bells.ring(state.here, turn) is not None:
-            said.append((libtime.BELL, len(bells.lines) - 1))
-        if step < len(path) - 1 and said:
-            return Journey(state, path[:step + 1], None, True, said)
-    return Journey(state, path, seen, False, said)
+            rang = len(bells.lines) - 1
+        last = step == len(path) - 1
+        if rang is not None and (last or said):
+            said.append((libtime.BELL, rang))
+        elif rang is not None and bells is not None:
+            heard.append(bells.lines[rang])
+        if not last and said:
+            return Journey(state, path[:step + 1], None, True, said, tuple(heard))
+    return Journey(state, path, seen, False, said, tuple(heard))
 
 
 def has_to(command: str) -> bool:
@@ -527,6 +542,4 @@ def go(world: World, state: _State, command: str,
     path = route(world, state.here, place.found[0].room)
     if not path:
         return None
-    # A changeover stops a journey on the landing it rang on, as it does on
-    # the device - where the model's clock is the device's (see `journey`).
-    return journey(world, state, path, bells=Bells(world)).state
+    return journey(world, state, path).state
