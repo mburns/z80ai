@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING
 
 import buildif
 import libagonio
+import libcompose
 import libgraphcard
 import libworld
 from libez80 import AGON_LOAD_ADDR, AGON_SRAM_TOP, EZ80Builder, agon_header
@@ -204,8 +205,13 @@ def build(num_docs: int, index_name: str = "WIKI.IDX",
           text_name: str = "WIKI.DAT",
           org: int = AGON_LOAD_ADDR,
           oracle: OracleSpec | None = None,
-          world: libworld.World | None = None) -> EZ80Builder:
+          world: libworld.World | None = None,
+          compose: libcompose.Spec | None = None) -> EZ80Builder:
     """Emit the search program for a card holding ``num_docs`` articles.
+
+    With ``compose``, a lead stored as a template id is written out when its
+    article is shown. The spec is the one the card's WIKI.DAT carries; the
+    program is only told because it has to hold the section names itself.
 
     With ``oracle``, the same program answers from the fact graph first and
     falls back to listing articles - which is what the search build already
@@ -618,7 +624,10 @@ def build(num_docs: int, index_name: str = "WIKI.IDX",
 
     _emit_score_term(b, acc_base)
     _emit_report(b, num_docs, acc_base, pages,
-                 oracle is not None or world is not None)
+                 oracle is not None or world is not None,
+                 compose is not None)
+    if compose is not None:
+        _emit_compose(b, compose)
     if oracle is not None or world is not None:
         _emit_ambig(b, world)
     if oracle is not None:
@@ -1215,7 +1224,8 @@ def _emit_notice(b: EZ80Builder, world: libworld.World) -> None:
 
 
 def _emit_report(b: EZ80Builder, num_docs: int, acc_base: int,
-                 pages: int, split_report: bool = False) -> None:
+                 pages: int, split_report: bool = False,
+                 compose: bool = False) -> None:
     """Find the best three scores and print their articles.
 
     Pages the query never touched hold only zeros, so the scan walks the page
@@ -1382,6 +1392,17 @@ def _emit_report(b: EZ80Builder, num_docs: int, acc_base: int,
     b.inc_hl()
     b.or_a()
     b.jr_nz("SO_FIND")
+    if compose:
+        # A lead that is a template id is written in place, over the id.
+        b.ld_a_hl()
+        b.cp_n(libcompose.FIRST_MARKER)
+        b.jr_c("SO_PLAIN")           # NUL: an empty lead
+        b.cp_n(libcompose.LAST_MARKER + 1)
+        b.jr_nc("SO_PLAIN")
+        b.push_hl()
+        b.call("COMPOSE")
+        b.pop_hl()
+        b.label("SO_PLAIN")
     b.call("PRWRAP")                 # the lead, broken between words
     b.call("PRNL")
     b.ret()
@@ -1573,6 +1594,193 @@ def _emit_report(b: EZ80Builder, num_docs: int, acc_base: int,
     b.ld_mem_label_hl("DATBASE")
     b.xor_a()
     b.ret()
+
+
+def _emit_compose(b: EZ80Builder, spec: libcompose.Spec) -> None:
+    """COMPOSE: write the lead a template id stands for, over the id.
+
+    HL is the lead's address in TEXTBUF, its first byte a template id, and the
+    title is at TEXTBUF. Walks the template `libcompose.templates` describes -
+    literal bytes copied, slot bytes below 0x20 filled from the title or the
+    section table - and ends the text with a NUL. It reads what UNPACK left and
+    nothing off the card, so a composed lead costs no seek.
+    """
+    parts = libcompose.templates(spec)
+    b.label("COMPOSE")
+    b.ld_mem_label_hl("CMP_DST")
+    b.ld_a_hl()
+    b.ld_hl_nn(0)
+    b.ld_l_a()
+    b.push_hl()
+    b.pop_de()
+    b.add_hl_hl()
+    b.add_hl_de()                    # x3, a pointer an id
+    b.ld_de_label("CMP_TAB")
+    b.add_hl_de()
+    b.push_hl()
+    b.pop_ix()
+    b.ld_hl_ixd(0)                   # the template's bytes
+    b.ld_de_mem_label("CMP_DST")
+
+    b.label("CMP_LP")
+    b.ld_a_hl()
+    b.inc_hl()
+    b.or_a()
+    b.jp_z("CMP_END")
+    b.cp_n(0x20)
+    b.jr_c("CMP_SLOT")
+    b.ld_de_a()
+    b.inc_de()
+    b.jr("CMP_LP")
+
+    b.label("CMP_SLOT")
+    b.push_hl()                      # the template, while a slot is filled
+    b.cp_n(libcompose.Slot.TITLE)
+    b.jp_z("CMP_TITLE")
+    b.cp_n(libcompose.Slot.FIRST)
+    b.jp_z("CMP_FIRST")
+    b.cp_n(libcompose.Slot.LAST)
+    b.jp_z("CMP_LAST")
+
+    # SECTION: the title's first word as a number, then the table's range
+    # holding it. Floors are small; ten times is shifts and adds.
+    b.push_de()
+    b.ld_hl_nn(0)
+    b.ld_ix_label("TEXTBUF")
+    b.label("CMP_NUM")
+    b.ld_a_ixd(0)
+    b.inc_ix()
+    b.sub_n(ord("0"))
+    b.cp_n(10)
+    b.jr_nc("CMP_NUMD")
+    b.push_hl()
+    b.pop_bc()
+    b.add_hl_hl()
+    b.add_hl_hl()
+    b.add_hl_bc()
+    b.add_hl_hl()                    # x10
+    b.ld_bc_nn(0)
+    b.ld_c_a()
+    b.add_hl_bc()
+    b.jr("CMP_NUM")
+    b.label("CMP_NUMD")
+    b.ld_mem_label_hl("CMP_VAL")
+    b.ld_ix_label("CMP_SEC")
+    b.ld_a_ixd(0)
+    b.ld_b_a()                       # how many sections
+    b.inc_ix()
+    b.label("CMP_SLP")
+    b.ld_hl_mem_label("CMP_VAL")
+    b.ld_de_ixd(0)
+    b.or_a()
+    b.sbc_hl_de()
+    b.jr_c("CMP_SNEXT")              # above this section
+    b.ld_hl_ixd(3)
+    b.ld_de_mem_label("CMP_VAL")
+    b.or_a()
+    b.sbc_hl_de()
+    b.jr_c("CMP_SNEXT")              # below it
+    b.ld_de_nn(6)
+    b.add_ix_de()
+    b.push_ix()
+    b.pop_hl()
+    b.pop_de()
+    b.call("CMP_COPYZ")
+    b.jp("CMP_NEXT")
+    b.label("CMP_SNEXT")
+    b.ld_de_nn(6)
+    b.add_ix_de()
+    b.label("CMP_SKIP")
+    b.ld_a_ixd(0)
+    b.inc_ix()
+    b.or_a()
+    b.jr_nz("CMP_SKIP")
+    b.djnz("CMP_SLP")
+    b.pop_de()                       # no section holds it: write nothing
+    b.jp("CMP_NEXT")
+
+    b.label("CMP_TITLE")
+    b.ld_hl_label("TEXTBUF")
+    b.call("CMP_COPYZ")
+    b.jp("CMP_NEXT")
+
+    b.label("CMP_FIRST")
+    b.ld_hl_label("TEXTBUF")
+    b.call("CMP_COPYF")
+    b.jp("CMP_NEXT")
+
+    b.label("CMP_LAST")
+    b.ld_hl_label("TEXTBUF")
+    b.push_hl()
+    b.pop_bc()                       # where the last word began so far
+    b.label("CMP_LW")
+    b.ld_a_hl()
+    b.inc_hl()
+    b.or_a()
+    b.jr_z("CMP_LC")
+    b.cp_n(ord(" "))
+    b.jr_nz("CMP_LW")
+    b.push_hl()
+    b.pop_bc()
+    b.jr("CMP_LW")
+    b.label("CMP_LC")
+    b.push_bc()
+    b.pop_hl()
+    b.call("CMP_COPYZ")
+
+    b.label("CMP_NEXT")
+    b.pop_hl()
+    b.jp("CMP_LP")
+
+    b.label("CMP_END")
+    b.xor_a()
+    b.ld_de_a()
+    b.ret()
+
+    # CMP_COPYZ / CMP_COPYF: HL to DE up to a NUL, or up to a space as well.
+    b.label("CMP_COPYZ")
+    b.ld_a_hl()
+    b.or_a()
+    b.ret_z()
+    b.ld_de_a()
+    b.inc_hl()
+    b.inc_de()
+    b.jr("CMP_COPYZ")
+    b.label("CMP_COPYF")
+    b.ld_a_hl()
+    b.or_a()
+    b.ret_z()
+    b.cp_n(ord(" "))
+    b.ret_z()
+    b.ld_de_a()
+    b.inc_hl()
+    b.inc_de()
+    b.jr("CMP_COPYF")
+
+    # The data: a pointer a template id, each template's bytes, and the
+    # section table as a count and then (first, last, name) a section.
+    b.label("CMP_TAB")
+    for template in range(max(parts) + 1):
+        b.fixup_word(f"CMP_T{template if template in parts else 0}")
+    b.label("CMP_T0")
+    b.db(0)
+    for template, body in parts.items():
+        b.label(f"CMP_T{template}")
+        for part in body:
+            if isinstance(part, str):
+                b.ascii(part)
+            else:
+                b.db(int(part))
+        b.db(0)
+    b.label("CMP_SEC")
+    b.db(len(spec.sections))
+    for name, low, high in spec.sections:
+        b.d24(low, high)
+        b.ascii(name)
+        b.db(0)
+    for name in ("CMP_DST", "CMP_VAL"):
+        b.label(name)
+        b.ds24(1)
 
 
 def _emit_ambig(b: EZ80Builder, world: libworld.World | None) -> None:

@@ -105,6 +105,7 @@ import plant
 import schema
 from schema import BEARING_STEP, BEARINGS, RINGS, SOURCE
 
+import libcompose
 import libgraph
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -441,6 +442,13 @@ def section_of(level: int) -> str:
         if low <= level <= high:
             return name
     raise ValueError(f"level {level} is outside the silo")
+
+
+def compose_spec() -> libcompose.Spec:
+    """What the card's device-side templates are filled from: the silo's
+    number and the floor-to-section table `section_of` reads. A dwelling's
+    lead is stored as a marker and written from these (issue #169)."""
+    return libcompose.Spec(int(SILO.rsplit(" ", 1)[1]), SECTIONS)
 
 
 # --- the simulation -----------------------------------------------------------

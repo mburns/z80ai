@@ -2929,13 +2929,21 @@ corpus:
 
 | file | version 1 | version 3, every event an article | version 3, notable events only | version 3, SimSilo's jobs |
 |---|---:|---:|---:|---:|
-| `SILO.bin` | 58.6 KB | 58.9 KB | 58.8 KB | 58.8 KB |
+| `SILO.bin` | 59.0 KB | 58.9 KB | 58.8 KB | 58.8 KB |
 | `SILO.IDX` | 5.0 MB | 8.8 MB | 7.1 MB | 7.1 MB (+7,709 bytes) |
 | `SILO.DAT` | 1.2 MB | 9.4 MB | 5.2 MB | 5.2 MB (+5,496) |
 | `SILO.GRF` | 2.1 MB, 142,749 edges, 21 relations | 10.6 MB, 729,473 edges, 26 relations | 7.9 MB, 541,587 edges, 24 relations | 7.9 MB (+27,977), 543,508 edges, 24 relations |
 | `SILO.NAM` | 0.2 MB, 23,302 names | 1.1 MB, 121,376 names | 0.8 MB, 84,039 names | 0.8 MB (+3,276), 84,403 names |
 | articles scored in SRAM | 13,302 of 502,016 | 83,302 | 46,030 | 46,264 |
 | `buildworld --floors all` | 358,956 bytes, 187 rooms, 2,088 doors | 862,772 bytes, 223 rooms | 864,938 bytes, 223 rooms, 4,680 doors | 862,513 bytes, 223 rooms, 4,680 doors |
+
+Only the version 1 column is re-measured since dwelling leads stopped being
+stored (#169): a dwelling's lead is its title and a floor-to-section lookup,
+so `SILO.DAT` keeps one marker byte for it and the device writes the sentence
+(`libcompose.py`, `buildwikibin._emit_compose`). Version 1's `SILO.DAT` went
+from 1,236,596 to 1,162,204 bytes, `SILO.IDX` is the same 4,992,888 because it
+still indexes the sentence, and the binary grew 390 bytes. The other columns
+are as they were written.
 
 The second column is the first draft, which made an article of every
 injury. With only the 574 notable events as articles, the event log is 3,238

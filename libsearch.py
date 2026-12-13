@@ -50,6 +50,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import libcompose
+
 MAGIC = b"ZWIKI2"
 #: Buckets in the hashed dictionary. Comfortably more than the ~427,000 terms
 #: Simple English Wikipedia produces, so most buckets hold one term.
@@ -540,7 +542,8 @@ def unpack_text(packed: bytes, expansion: dict[int, bytes]) -> bytes:
     return b"".join(expansion.get(byte, bytes([byte])) for byte in packed)
 
 
-def write_text(index: Index, path: Path) -> dict[str, int]:
+def write_text(index: Index, path: Path,
+               compose: libcompose.Spec | None = None) -> dict[str, int]:
     """Write WIKI.DAT: a pair table, an offset table, then title and lead.
 
     ## Why the text is packed at all
@@ -567,10 +570,23 @@ def write_text(index: Index, path: Path) -> dict[str, int]:
 
     Measured over the full corpus: 73,126,446 bytes of title and lead down to
     51,730,093, a third off the largest file on the card.
+
+    ## Composed leads
+
+    With `compose`, a lead that a template of `libcompose` writes back byte for
+    byte is stored as that template's one-byte id, and the spec follows the
+    last article so any reader can compose it. The *index* is not told: it was
+    built from the whole text, so a search finds a composed lead by the words
+    the device will print.
     """
+    leads = index.leads
+    if compose is not None:
+        libcompose.check_unambiguous(leads)
+        leads = [libcompose.marker(compose, title, lead) or lead
+                 for title, lead in zip(index.titles, leads, strict=True)]
     body = bytearray()
     bounds = []
-    for title, lead in zip(index.titles, index.leads, strict=True):
+    for title, lead in zip(index.titles, leads, strict=True):
         start = len(body)
         body += title.encode("utf-8", "replace") + b"\x00"
         body += lead.encode("utf-8", "replace") + b"\x00"
@@ -623,6 +639,8 @@ def write_text(index: Index, path: Path) -> dict[str, int]:
         for offset in offsets:
             fh.write(struct.pack("<I", offset + header))
         fh.write(packed)
+        if compose is not None:
+            fh.write(libcompose.trailer(compose))
     return {"bytes": path.stat().st_size, "pairs": len(merges),
             "packed": len(packed), "raw": len(raw)}
 
@@ -667,6 +685,8 @@ class CardSearch:
                 self.expansion[code] = blob[at:at + size]
         self._offsets_at = self.text.tell() + 4
         self.text_count = struct.unpack("<I", self.text.read(4))[0]
+        #: How a marker lead is written, when the card carries templates.
+        self.compose = libcompose.read_trailer(self.text)
 
     def close(self) -> None:
         self.index.close()
@@ -702,8 +722,9 @@ class CardSearch:
         # one disagreement neither side would report.
         chunk = unpack_text(self.text.read(MAX_PACKED_ARTICLE),
                             self.expansion).split(b"\x00")
-        return (chunk[0].decode("utf-8", "replace"),
-                chunk[1].decode("utf-8", "replace"))
+        title = chunk[0].decode("utf-8", "replace")
+        return (title, libcompose.expand(self.compose, title,
+                                         chunk[1].decode("utf-8", "replace")))
 
     def search(self, query: str, top: int = 3) -> list[tuple[int, int]]:
         """(document, score) for the best matches, largest first."""
