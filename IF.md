@@ -1788,18 +1788,15 @@ no memory.
 ```
 > time
 It is 0615. The next changeover is at 1400.
-> wait until the changeover
+> wait until 1500
 Time passes.
 A bell rings through the stairwell: the changeover. Boots on the stair, and
 the Cafeteria will be full for the next hour.
-It is 1400. The next changeover is at 2200.
-> wait until 0600
-Time passes.
-Boots on the stair as Third Shift goes on and Second Shift comes off.
-It is 2200. The next changeover is at 0600.
+It is 1500. The next changeover is at 2200.
 ```
 
-(The second wait was for 0600 and stopped at the bell on the way.)
+(The wait was for 1500 and said the bell that rang on the way, then waited on:
+a bell changes nothing, so it stops neither a wait nor a journey.)
 
 The silo has had a clock since #121 and shifts and presence since #135, and a
 player could see none of it: no `TIME`, no `WAIT`, nothing that said a bell
@@ -1819,8 +1816,8 @@ that is the clock `KNOCK` reads, which is the clock `TIME` must agree with.
 description. **`WAIT UNTIL`** the changeover, an hour (`0600`, any quarter) or
 a case person `is home` repeats it - the same `RULES_RUN` a step takes - and
 tests the target after every tick, so it is charged exactly what waiting turn
-by turn is. It stops early on anything that prints or moves the player, a
-bell included, the way a `GO TO` journey stops, and ends on the time line. It
+by turn is. It stops early on a rule that prints or moves the player, the way a
+`GO TO` journey stops, and ends on the time line. A bell is said and waited on. It
 is never cheaper than the single waits, so every state it reaches is one they
 reach: the argument `GO TO` makes, and `World.explore` likewise does not
 enumerate it. `WAIT` is `LOOK` in the model; `World.step` takes `wait` and
@@ -1850,11 +1847,10 @@ The first changeover of a game says it in full instead, and the `LESSON` byte
 in the overlay records that it has, so a restore does not teach it twice.
 **It names no one.** A shift is a role; the narrator may say who is about,
 by shift, and never introduces a person - the sightings rule of #148. It is
-a print like any other, so a `GO TO` journey stops on the landing where the
-bell rang. `libtravel.go`, the model's `GO TO`, stops there too, by the model's
-own clock - exact until the clock passes the world's last deadline, which every
-generated case has - so the planner's `go to` walkthrough finishes the journey
-on foot, as a player would.
+narration, not a rule's print, and it changes no state, so a `GO TO` journey or
+a `WAIT UNTIL` says it on the landing where it rang and walks or waits on. The
+model's `GO TO` (`libtravel.go`) therefore needs no clock for it, and reaches
+the state the walk on foot reaches.
 
 **It is opt-in** (`World.bells`, `cases.BELLED`, as `sightings` is), and every
 generated case opts in. A changeover falls every 32 turns, and `case7.txt`'s

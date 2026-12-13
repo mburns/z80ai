@@ -494,29 +494,65 @@ def test_a_motive_without_its_few_words_is_refused():
 
 # --- fair play: the signposts ---------------------------------------------------------
 
-SIGNPOST = re.compile(r"^(The|A) [\w' ]+ for the night of the \d+th is kept "
-                      r"(at|on) [\w' ]+$")
+SIGNPOST = re.compile(r"^(The|A|Any) [\w' ]+ for the night of the "
+                      r"(\d+(?:st|nd|rd)|\d+th) is kept (at|on) [\w' ]+$")
 DECIDING = (cases.ROSTER, cases.STATEMENT, cases.NOTE, cases.LOG, cases.ROTA)
 
 
-def test_every_alibi_and_breaking_document_is_signposted_in_one_shape(db):
+def test_every_alibi_and_breaking_document_is_signposted(db):
     for seed in range(40):
         case = cases.generate(db, seed)
         kinds = {c.kind for c in case.clues} & set(DECIDING)
-        assert len(case.signposts) == len(kinds), seed
+        signed = {kind for kind in DECIDING if kind in cases.SIGNED[case.shape]}
+        assert kinds <= signed, seed
+        assert len(case.signposts) == len(signed), seed
         assert all(SIGNPOST.match(line) for line in case.signposts), (seed, case.signposts)
         file = next(c.text for c in case.clues if c.kind == cases.FILE)
         assert all(line in file for line in case.signposts), seed
 
 
-def test_a_signpost_depends_on_the_kinds_of_document_and_the_day_alone(db):
-    """Not on who the killer is or where they live or work, so the killer's
-    document is signposted in exactly the words of an innocent's."""
+def test_the_death_notice_says_where_the_sheriffs_office_keeps_its_documents(db):
     for seed in range(40):
         case = cases.generate(db, seed)
-        assert case.signposts == cases.signposts({c.kind for c in case.clues}, case.day)
-        said = " ".join(case.signposts)
-        assert not any(s.name in said for s in case.circle), seed
+        notice = next(c.text for c in case.clues if c.kind == cases.NOTICE)
+        kept = [line for line in case.signposts if "at the Sheriff's Office" in line]
+        assert kept and all(line in notice for line in kept), seed
+        assert not any(line in notice for line in case.signposts if line not in kept), seed
+
+
+def test_the_second_shape_places_both_the_rota_and_the_gate_log(db):
+    kinds_by_breaker = {}
+    for seed in range(40):
+        case = cases.generate(db, seed)
+        if case.shape == cases.AT_HOME:
+            kinds = {c.kind for c in case.clues}
+            assert {cases.ROTA, cases.LOG} <= kinds, seed
+            kinds_by_breaker[case.breaker] = kinds
+    assert set(kinds_by_breaker) == {cases.ROTA, cases.LOG}
+
+
+def test_signposts_depend_on_the_shape_and_the_day_never_the_killer(db):
+    """Over many seeds, whoever the killer is and whichever shift they work,
+    the same shape and day give the same signposts word for word."""
+    said: dict[tuple[str, int], set[tuple[str, ...]]] = {}
+    breakers: dict[tuple[str, int], set[str]] = {}
+    for seed in range(150):
+        case = cases.generate(db, seed)
+        key = (case.shape, case.day)
+        said.setdefault(key, set()).add(tuple(case.signposts))
+        breakers.setdefault(key, set()).add(case.breaker)
+        assert case.signposts == cases.signposts(case.shape, case.day), seed
+        assert not any(s.name in " ".join(case.signposts) for s in case.circle), seed
+    assert all(len(variants) == 1 for variants in said.values())
+    # Some shape and day was seen with a killer on the post and one off it.
+    assert any({cases.ROTA, cases.LOG} <= b for b in breakers.values())
+
+
+@pytest.mark.parametrize(("day", "ordinal"), [
+    (1, "1st"), (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th"), (12, "12th"),
+    (13, "13th"), (21, "21st"), (22, "22nd"), (23, "23rd"), (28, "28th"), (31, "31st")])
+def test_a_day_is_written_with_its_ordinal(day, ordinal):
+    assert cases.ordinal(day) == ordinal
 
 
 def test_signposts_say_where_and_never_what_a_document_proves(db):
