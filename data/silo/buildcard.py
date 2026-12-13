@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import generate  # noqa: F401  - registers the silo's climbs into libgraph.CLIMB
+import generate
 import relationpaths
 from schema import SOURCE
 
@@ -263,7 +263,9 @@ def main() -> None:
         argv += ["--limit", str(args.limit)]
     if args.climb_limit is not None:
         argv += ["--climb-limit", str(args.climb_limit)]
-    buildwikisearch.main(argv)
+    # Dwelling leads are the title and a section lookup, so the card stores
+    # a marker and the device writes the sentence (issue #169).
+    buildwikisearch.main(argv, compose=generate.compose_spec())
 
     if args.case is not None:
         # Step five, when asked: the case on the card. A second binary over

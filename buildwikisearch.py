@@ -30,6 +30,7 @@ import buildwikibin
 
 # Only for the climb-limit default. The rest of the graph modules stay inside
 # `build_graph`, which is where the ones that want numpy belong.
+import libcompose
 import libgraphcard
 import libnames
 import libsearch
@@ -182,8 +183,13 @@ def report_ceiling(num_docs: int, image_bytes: int, what: str) -> None:
           f"SRAM ({num_docs / limit:.0%}), {spare:,} bytes spare")
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None,
+         compose: libcompose.Spec | None = None) -> None:
     """`argv` is for callers that are not the command line.
+
+    `compose` is a corpus's templates (`libcompose`): a lead one of them
+    writes back exactly is stored as its id, and the device writes it out.
+    The index still sees the whole text.
 
     A corpus with its own climbs has to register them in `libgraph.CLIMB`
     before `paths_for` reads it, which means importing that corpus's module
@@ -225,7 +231,7 @@ def main(argv: list[str] | None = None) -> None:
     idx_path = stem.with_suffix(".IDX")
     dat_path = stem.with_suffix(".DAT")
     idx = libsearch.write_index(index, idx_path)
-    dat = libsearch.write_text(index, dat_path)
+    dat = libsearch.write_text(index, dat_path, compose)
 
     print(f"\n{idx_path}  {idx['bytes'] / 1e6:>8.1f} MB   "
           f"{idx['terms']:,} terms, {idx['postings']:,} postings, "
@@ -258,7 +264,7 @@ def main(argv: list[str] | None = None) -> None:
     bin_path = stem.with_suffix(".bin")
     builder = buildwikibin.build(index.num_docs,
                                  idx_path.name.upper(), dat_path.name.upper(),
-                                 oracle=spec)
+                                 oracle=spec, compose=compose)
     builder.save(str(bin_path))
     size = len(builder.code)
     print(f"{bin_path}  {size / 1024:>8.1f} KB   "

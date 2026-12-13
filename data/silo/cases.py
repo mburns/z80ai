@@ -1185,11 +1185,15 @@ def card_spec(stem: Path, model: Path | None) -> buildwikibin.OracleSpec:
 def merged(stem: Path, world: World, model: Path | None) -> bytes:
     """The oracle binary carrying `world`, over the card at `stem`."""
     import buildwikibin
+    import libcompose
 
     spec = card_spec(stem, model)
+    with stem.with_suffix(".DAT").open("rb") as dat:
+        compose = libcompose.read_trailer(dat)    # whatever the card was built to say
     return buildwikibin.build(
         spec.num_docs, stem.with_suffix(".IDX").name.upper(),
-        stem.with_suffix(".DAT").name.upper(), oracle=spec, world=world).build()
+        stem.with_suffix(".DAT").name.upper(), oracle=spec, world=world,
+        compose=compose).build()
 
 
 def play(binary: bytes, files: dict[str, bytes], commands: list[str],
