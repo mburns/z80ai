@@ -485,6 +485,9 @@ def test_the_answers_are_said_as_the_reference_says_them_on_the_device(shapes, s
     the victim by name, and every document shown - the device's words
     against `libinterview`'s, a reply at a time, the model stepped along."""
     case, world = shapes[shape]
+    # A bell is a line after whatever was said on the turn it falls, and not
+    # what this compares.
+    world = World(**{**world.__dict__, "bells": False})
     plan = libplan.solve(World(**{**world.__dict__, "goal": [
         (libworld.C_HAVE, i) for i, t in enumerate(world.things)
         if t.name in held_flags(world)]}))

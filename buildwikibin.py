@@ -656,7 +656,11 @@ def build(num_docs: int, index_name: str = "WIKI.IDX",
         buildif.emit_world_routines(
             b, world, ask_label="ML_ASK",
             testify_label=("TS_ENTRY" if oracle is not None
-                           and oracle.names_name is not None else None))
+                           and oracle.names_name is not None else None),
+            away_label=("PR_AWAY" if oracle is not None
+                        and oracle.names_name is not None
+                        and "lives_at" in oracle.relations
+                        and "shift_is" in oracle.relations else None))
         buildif.emit_world_tables(b, world)
         _emit_notice(b, world)
         b.label("LEAVEWORD")

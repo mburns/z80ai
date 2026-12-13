@@ -127,7 +127,7 @@ PRICES: dict[str, Price] = {
 #: word the game does not have.
 VERBS = ("LOOK", "INVENTORY", "TAKE", "DROP", "READ", "EXAMINE", "KNOCK",
          "ACCUSE", "USE", "UP", "DOWN", "EAST", "WEST", "HELP", "GO", "NOTES",
-         "SUSPECTS", "ASK", "SHOW")
+         "SUSPECTS", "ASK", "SHOW", "TIME", "WAIT")
 
 HELP = """\
 You are playing a text adventure in Silo 18, a sealed underground silo whose
@@ -143,6 +143,9 @@ mark), or GO TO <name> for the ring somebody lives on. The clock is charged
 a turn for every room on the way, exactly as walking it would be, so it
 saves commands, not time. If something happens on the way you stop there,
 and on arrival you may be told whom you passed on the stair.
+Time: TIME says the hour and when the next changeover is, and is not a turn.
+WAIT lets one turn pass; WAIT UNTIL THE CHANGEOVER, WAIT UNTIL 0600 or WAIT
+UNTIL <name> IS HOME passes turns one by one, and stops if something happens.
 Looking: LOOK (or L) describes where you are. INVENTORY (or I) lists what
 you carry.
 Things: TAKE <thing>, DROP <thing>, READ <thing> (or EXAMINE, or X).

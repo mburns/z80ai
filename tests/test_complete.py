@@ -99,6 +99,13 @@ def test_tab_finishes_the_only_verb_that_begins_so_and_leaves_a_space():
     assert line == "inventory "
 
 
+def test_tab_finishes_the_clock_verbs_the_game_has():
+    _, time = typed(small_world(), [], "tim" + TAB)
+    _, wait = typed(small_world(), [], "wa" + TAB)
+
+    assert (time, wait) == ("time ", "wait ")
+
+
 def test_tab_fills_in_the_case_the_line_was_begun_in():
     _, lower = typed(small_world(), [], "inv" + TAB)
     _, upper = typed(small_world(), [], "INV" + TAB)
