@@ -520,6 +520,27 @@ def test_the_death_notice_says_where_the_sheriffs_office_keeps_its_documents(db)
         assert not any(line in notice for line in case.signposts if line not in kept), seed
 
 
+def test_a_rota_is_placed_for_every_department_so_the_killers_is_not_singled_out(db):
+    """The documents placed - which kinds, and in which departments - are the
+    same for every suspect: one rota per department of the circle, the killer's
+    department among them and not alone, and one gate log."""
+    on_post = off_post = 0
+    for seed in range(150):
+        case = cases.generate(db, seed)
+        if case.shape != cases.AT_HOME:
+            continue
+        rotas = sorted(c.place for c in case.clues if c.kind == cases.ROTA)
+        assert rotas == sorted({s.department for s in case.circle if s.department}), seed
+        assert [c.kind for c in case.clues].count(cases.LOG) == 1, seed
+        accusing = [c.place for c in case.clues
+                    if c.kind == cases.ROTA and c.accuses == case.killer]
+        killer = next(s for s in case.circle if s.name == case.killer)
+        assert accusing in ([], [killer.department]), seed
+        on_post += bool(accusing)
+        off_post += not accusing
+    assert on_post and off_post
+
+
 def test_the_second_shape_places_both_the_rota_and_the_gate_log(db):
     kinds_by_breaker = {}
     for seed in range(40):

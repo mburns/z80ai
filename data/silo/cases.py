@@ -271,6 +271,8 @@ class Case:
     #: Which lie, one of `SHAPES`, and the document that breaks it.
     shape: str = ON_DUTY
     breaker: str = LOG
+    #: The word of the document that breaks it, the thing a player shows.
+    breaker_word: str = "log"
     #: Where the other documents are kept, as the Judicial file says it
     #: (`signposts`); written once the clues are.
     signposts: list[str] = field(default_factory=list)
@@ -608,7 +610,8 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
     the night shift was on the duty list and everybody else was home, by a
     neighbour's note - each alibi the one their shift allows. What breaks
     the killer's is their own department's rota, if the hour was their
-    shift, and the gate log if it was not. Both are placed either way."""
+    shift, and the gate log if it was not. The log and a rota for every
+    department of the circle are placed either way."""
     killer = next(s for s in case.circle if s.name == case.killer)
     night = libworld.on_duty(HOUR_OF_DEATH)
     hours = _span(NIGHT_HOURS)
@@ -633,36 +636,6 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
                                alibis=n, claim=Claim(POST, NIGHT_HOURS))
                           for n in on_duty)
 
-    # Both documents are placed whoever the killer is, so neither is a sign
-    # of their shift: the gate log always puts them on the stair, and the
-    # rota is the killer's department's, naming who of the circle was on
-    # shift - the killer among them only if the hour was their shift.
-    department = killer.department or case.department
-    on_post = _at_the_hour(killer) == POST
-    rostered = sorted(s.name for s in case.circle
-                      if s.department == department and _at_the_hour(s) == POST)
-    # Who the rota contradicts is worked out, not written down: everyone
-    # it puts on shift who claims to have been home.
-    home = {c.alibis for c in case.clues
-            if c.claim is not None and c.claim.where == HOME}
-    caught = [n for n in rostered if n in home]
-    if caught != ([killer.name] if on_post else []):
-        raise Unfair(f"the rota contradicts {caught}, not the killer alone")
-    case.breaker = ROTA if on_post else LOG
-    on_shift = f"On shift {hours}"
-    rota = Clue(
-        ROTA, "rota",
-        f"Rota, {department}, {libpresence.SHIFTS[night]}, week "
-        f"of the {ordinal(case.day)}. {on_shift}: "
-        f"{', '.join(rostered) or 'none of the persons of interest'}.",
-        killer.name if on_post else None, department,
-        accuses=killer.name if on_post else None,
-        quote=on_shift)
-    log = _gate_log(case, killer.name)
-    # The one that breaks the lie by the killer's shift first, so it is the
-    # document a player reaches for.
-    case.clues.extend([rota, log] if on_post else [log, rota])
-
     noted = [s for s in innocents if _at_the_hour(s) == HOME]
     seen_home = "home at three in the morning"
     for index, s in enumerate(noted):
@@ -675,19 +648,50 @@ def _write_presence_clues(rng: Random, case: Case) -> None:
             s.name, f"Ring {s.floor}", alibis=s.name,
             claim=Claim(HOME, (HOUR_OF_DEATH,)), quote=seen_home))
 
+    # The gate log is placed whoever the killer is, and so is a rota for every
+    # department the circle works in, the killer's among them: a rota only for
+    # the killer's would name their department, and with it who they are.
+    # Each lists who of the circle its department had on shift at the hour.
+    on_post = _at_the_hour(killer) == POST
+    # Who a rota contradicts is worked out, not written down: everyone it
+    # puts on shift who claims to have been home.
+    home = {c.alibis for c in case.clues
+            if c.claim is not None and c.claim.where == HOME}
+    on_shift = f"On shift {hours}"
+    departments = sorted({s.department for s in case.circle if s.department})
+    for number, department in enumerate(departments, start=1):
+        rostered = sorted(s.name for s in case.circle
+                          if s.department == department and _at_the_hour(s) == POST)
+        breaks = on_post and department == killer.department
+        caught = [n for n in rostered if n in home]
+        if caught != ([killer.name] if breaks else []):
+            raise Unfair(f"the {department} rota contradicts {caught}, "
+                         f"{'not the killer alone' if breaks else 'an innocent'}")
+        if breaks:
+            case.breaker_word = f"rota{number}"
+        case.clues.append(Clue(
+            ROTA, f"rota{number}",
+            f"Rota, {department}, {libpresence.SHIFTS[night]}, week "
+            f"of the {ordinal(case.day)}. {on_shift}: "
+            f"{', '.join(rostered) or 'none of the persons of interest'}.",
+            killer.name if breaks else None, department,
+            accuses=killer.name if breaks else None, quote=on_shift))
+    case.breaker = ROTA if on_post else LOG
+    case.clues.append(_gate_log(case, killer.name))
+
 
 #: Where the file says each kind of alibi or breaking document is kept: what
 #: it is, and a place. The place is the one every case has (the Sheriff's
 #: Office, IT) or a kind of place, and never the actual ring or department: a
 #: ring with a note on it is where an innocent lives and the killer's
-#: department is where the rota lies, so naming either would point at
+#: departments are where rotas lie, so naming either would point at
 #: somebody. "Any" is for a document a case may have none of.
 KEPT: dict[str, tuple[str, str]] = {
     ROSTER: ("Any duty list", f"at the {PLACES[ROSTER]}"),
     STATEMENT: ("The deputy's statement", f"at the {PLACES[STATEMENT]}"),
     NOTE: ("Any neighbour's note", "on the ring of the household it concerns"),
     LOG: ("The gate log", f"at {PLACES[LOG]}"),
-    ROTA: ("A department's rota", "at the department it concerns"),
+    ROTA: ("Any department's rota", "at that department"),
 }
 
 #: The kinds each shape signposts, in every case of it whoever the killer is:

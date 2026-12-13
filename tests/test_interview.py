@@ -261,7 +261,7 @@ def test_the_proof_refuses_a_claim_gated_on_another_documents_flag(shapes, shape
 def confronted(case: cases.Case, world: World) -> int:
     """The flag the killer, shown the paper that breaks them, sets."""
     killer = next(i for i, n in enumerate(world.names) if n.title == case.killer)
-    breaker = next(i for i, t in enumerate(world.things) if t.name == case.breaker)
+    breaker = next(i for i, t in enumerate(world.things) if t.name == case.breaker_word)
     return next(a.sets for a in world.interview
                 if a.who == killer and a.ask == libworld.SHOWN and a.thing == breaker)
 
@@ -277,7 +277,7 @@ def test_a_goal_that_needs_the_killer_confronted_is_planned_and_won_on_the_devic
         walkthrough = libplan.plan(world)
         assert walkthrough is not None, libplan.explain(world)
         killer_door = next(d for d in world.doors if d.subject == case.killer).name.lower()
-        assert f"show {case.breaker} to {killer_door}" in walkthrough
+        assert f"show {case.breaker_word} to {killer_door}" in walkthrough
 
         out = AgonHost(stdin=[*walkthrough, "quit"], files={}).run(
             buildif.build(world).build(), max_cycles=2_000_000_000)
