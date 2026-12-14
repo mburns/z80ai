@@ -574,26 +574,33 @@ def short_of(case: Case, s: Suspect) -> str | None:
     return s.cause if _ledger(case) and s.cause else MOTIVE_SHORT[s.how]
 
 
-def topic_words(case: Case) -> list[tuple[str, str]]:
-    """The words `ASK <person> ABOUT <word>` takes, and the motive each is
-    for, in the order the file names them: the first word of a motive's few
-    words that is not noise (`the post` is `POST`). A motive whose word is
-    another's, is the interview's own (`NIGHT`) or is a document's is not
-    askable - from the file's words alone, so never from who the killer is."""
-    taken = {libworld.NIGHT_WORD, *(c.word.upper() for c in case.clues if c.word)}
-    out: list[tuple[str, str]] = []
-    for s in sorted(case.circle, key=lambda s: s.name):
-        short = short_of(case, s)
-        if short is None or any(short == known for _, known in out):
-            continue
-        word = next((w.upper() for w in short.split(" ")
-                     if w and w.upper() not in libworld.NOISE_WORDS), "")
-        word = word[:libworld.MAX_WORD_LEN]
-        if not word.isalnum() or word in taken:
-            continue
-        taken.add(word)
-        out.append((word, short))
-    return out
+#: Every word `ASK <person> ABOUT <word>` takes for a motive, and how an answer
+#: says it. One list for every case, whatever its file names: a case whose file
+#: does not name a motive answers its word as a person the file does not tie to
+#: it, so asking tells the player nothing of the circle before - or after - the
+#: file is read. Version 1's `MOTIVE_SHORT` words come first, then the kinds of
+#: event a version 3 file cites (`motives.KINDS` and the sending a kinsman's
+#: grudge cites).
+MOTIVE_TOPICS: tuple[tuple[str, str], ...] = (
+    ("FLAT", "the flat"), ("SECOND", "the second room"),
+    ("WATER", "the water dispute"), ("POST", "the post"), ("VOTE", "the vote"),
+    ("THEFT", "a theft"), ("DISPUTE", "a dispute"), ("RATION", "a ration loan"),
+    ("APPOINTMENT", "an appointment"), ("SENDING", "a sending to clean"))
+
+#: The words alone, in `World.interview_words` order.
+TOPIC_WORDS: list[str] = [word for word, _ in MOTIVE_TOPICS]
+
+
+def motive_word(short: str | None) -> str | None:
+    """The word a motive is asked about by: the first word of its few words
+    that is not noise (`the post` is `POST`, `Dispute in Year 12 (2)` is
+    `DISPUTE`), or None for no motive. Two motives with one word are one
+    question: whoever the file ties to either is tied to it."""
+    if short is None:
+        return None
+    word = next((w.upper() for w in short.split(" ")
+                 if w and w.upper() not in libworld.NOISE_WORDS), "")
+    return word[:libworld.MAX_WORD_LEN]
 
 
 def _write_premise(case: Case) -> None:
@@ -920,7 +927,7 @@ def build_world(db: sqlite3.Connection, case: Case) -> World:
     things = {thing.name: index for index, thing in enumerate(world.things)}
     world.interview = interview(case, world.names, emitted, found,
                                 [things[c.word] for c in emitted], flags_from)
-    world.interview_words = [word for word, _ in topic_words(case)]
+    world.interview_words = list(TOPIC_WORDS)
     world.roles = _roles(case, rooms, emitted, found)
     _check_interview(case, world)
     world.sightings = case.shape in SIGHTED
@@ -1145,13 +1152,14 @@ def _night(name: str) -> str:
 DEAD = "{name} is dead; ask their household."
 
 
-def _motive_line(s: Suspect, short: str, theirs: bool) -> str:
-    """`s` asked about one motive the file names, once the file is read: in
-    one form of words for everybody the file ties to it, with their relation
-    to the victim, and in another for everybody it does not. Nothing here
-    is not on the page: the file says who had which motive and the
-    relation is what every suspect already says at the door."""
-    topic = short[:1].upper() + short[1:]
+def _motive_line(s: Suspect, phrase: str, theirs: bool) -> str:
+    """`s` asked about one motive, once the file is read: in one form of
+    words for everybody the file ties to it, with their relation to the
+    victim, and in another for everybody it does not - which is also what
+    any motive the file does not name at all gets. Nothing here is not on
+    the page: the file says who had which motive and the relation is what
+    every suspect already says at the door."""
+    topic = phrase[:1].upper() + phrase[1:]
     if theirs:
         return (f"'{topic}? It is in the Judicial file against my name. "
                 f"{RELATION[s.how]}' says {s.name}.")
@@ -1169,9 +1177,11 @@ def interview(case: Case, names: list[libworld.Name], emitted: list[Clue],
       their own statement, which nobody else made - said aloud before the
       statement was found, its words would single them out.
     - **The victim**: what they were to them (`RELATION`).
-    - **A motive the file names** (`topic_words`): once the file is held, one
-      form of words for whoever the file ties to it and another for whoever it
-      does not; before, the same shrug for everybody.
+    - **A motive** (`MOTIVE_TOPICS`, the same words in every case): once the
+      file is held, one form of words for whoever the file ties to it and
+      another for whoever it does not - and for everybody, if the file names
+      nobody to it; before, the same shrug for everybody. So no word is
+      known to be absent before the file is read, or after.
     - **The victim's own name**, asked about the night: they are dead, and
       the household is the one to ask (`DEAD`).
     - **A document shown** that names them: its kind's `SHOWN_LINES`, and a
@@ -1190,7 +1200,6 @@ def interview(case: Case, names: list[libworld.Name], emitted: list[Clue],
     if names[0].door is not None:
         answers.append(libworld.Answer(0, libworld.NIGHT, DEAD.format(name=case.victim)))
     known = flag[papers[FILE].word]
-    topics = topic_words(case)
     for index, s in enumerate(case.circle, start=1):
         assert names[index].title == s.name
         if names[index].door is None:
@@ -1203,11 +1212,11 @@ def interview(case: Case, names: list[libworld.Name], emitted: list[Clue],
             libworld.Answer(index, libworld.NIGHT, _framed(_night(s.name), s.manner)),
             libworld.Answer(index, libworld.ABOUT, _framed(
                 f"'{case.victim}? {RELATION[s.how]}' says {s.name}.", s.manner))]
-        for k, (_, short) in enumerate(topics):
+        for k, (word, phrase) in enumerate(MOTIVE_TOPICS):
             answers += [
                 libworld.Answer(index, libworld.TOPIC + k, _framed(
-                    _motive_line(s, short, short_of(case, s) == short), s.manner),
-                    gate=known),
+                    _motive_line(s, phrase, motive_word(short_of(case, s)) == word),
+                    s.manner), gate=known),
                 libworld.Answer(index, libworld.TOPIC + k,
                                 _framed(libworld.SHRUG, s.manner))]
         for clue, thing in zip(emitted, things, strict=True):
@@ -1259,9 +1268,25 @@ def _check_interview(case: Case, world: World) -> None:
 
     # A motive is asked about by a word, and a person's answer is fixed by
     # whether the file ties them to it - the file's words, not the killer.
-    topics = {libworld.TOPIC + k: short
-              for k, (_, short) in enumerate(topic_words(case))}
+    topics = {libworld.TOPIC + k: word for k, word in enumerate(TOPIC_WORDS)}
     suspect = {s.name: s for s in case.circle}
+    if world.interview_words != TOPIC_WORDS:
+        raise Unfair(f"the words a motive is asked by are {world.interview_words}, "
+                     f"not the same in every case")
+    for s in case.circle:
+        short = short_of(case, s)
+        if short is not None and motive_word(short) not in TOPIC_WORDS:
+            raise Unfair(f"{s.name}'s motive {short!r} has no word to ask it by, "
+                         f"so the file would name them to a player who cannot ask")
+    # A topic word that is a person's name or a door's mark is answered as the
+    # topic, never as the person: the case is refused rather than ambiguous.
+    marks = {d.name.upper() for d in world.doors}
+    spoken = {w[:libworld.MAX_WORD_LEN].upper() for n in world.names
+              for w in libworld.name_words(n.title)}
+    things = {t.name.upper() for t in world.things}
+    for word in TOPIC_WORDS:
+        if word in marks or word in spoken or word in things:
+            raise Unfair(f"the motive word {word!r} is also a name, a door or a document")
     shapes: dict[tuple[int, str, str, bool], set[str]] = {}
     for a in world.interview:
         if a.who == 0:               # the victim is nobody's alibi, and answers
@@ -1270,7 +1295,8 @@ def _check_interview(case: Case, world: World) -> None:
             continue
         shown = kind_of[world.things[a.thing].name] if a.ask == libworld.SHOWN else ""
         gate = held_by.get(a.gate, "?") if a.gate != libworld.NONE else ""
-        theirs = a.ask in topics and short_of(case, suspect[titles[a.who]]) == topics[a.ask]
+        theirs = (a.ask in topics
+                  and motive_word(short_of(case, suspect[titles[a.who]])) == topics[a.ask])
         if a.ask in topics and a.gate not in (libworld.NONE, world.known_by):
             raise Unfair(f"{titles[a.who]} answers a motive once a document is "
                          f"held that is not the Judicial file")

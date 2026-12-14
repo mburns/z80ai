@@ -1167,6 +1167,15 @@ class World:
                 raise ValueError(f"{word!r} cannot be a word an interview answers "
                                  f"to: one upper-case word of at most {MAX_WORD_LEN}, "
                                  f"not noise and not a thing")
+        # `ASK X ABOUT <word>` reads a topic before a door or a person, so a
+        # word that is also somebody's name or a door's mark would silently
+        # take their place.
+        spoken = {w[:MAX_WORD_LEN].upper() for n in self.names for w in name_words(n.title)}
+        marks = {d.name.upper() for d in self.doors}
+        for word in self.interview_words:
+            if word in spoken or word in marks:
+                raise ValueError(f"{word!r} is a topic and also a name or a door, "
+                                 f"which asking about it would shadow")
         if len(set(words)) != len(words) or TOPIC + len(self.interview_words) > NONE:
             raise ValueError(f"the words an interview answers to are not one each: {words}")
         self._check_roles()

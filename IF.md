@@ -1802,18 +1802,26 @@ flat.' says Kimberly I. Wright.
 Tony R. Mcknight is dead; ask their household.
 ```
 
-**Motives are topics.** The few words the casebook gives a motive (`the post`,
-`the water dispute`, `the second room`; in a version 3 corpus the event the file
-cites) become words an interview answers to, `World.interview_words`, one
-`IV_WORDS` entry each beside `NIGHT`. An answer is fixed by two things the
-file prints: whether it ties this person to that motive - then their relation
-to the victim, said as it is at the door - or not, and whether the file has
-been picked up, before which everybody shrugs the same way. Nothing in it is
-the killer's, so `cases._check_interview` holds the killer's masked answer to
-an innocent's *for the same motive and the same tie*, over every seed
-(`tests/test_places_by_role.py` reads the tie off the file's own text). A
-topic is not a bit of `HEARD`: asked twice it says the same again, and a
-topic word that is a document's, `NIGHT` or another's is not made one.
+**Motives are topics.** The words a motive is asked by are one fixed list,
+the same in every case (`cases.MOTIVE_TOPICS`): version 1's `FLAT`, `SECOND`,
+`WATER`, `POST`, `VOTE`, and the kinds of event a version 3 file cites,
+`THEFT`, `DISPUTE`, `RATION`, `APPOINTMENT`, `SENDING`. They are
+`World.interview_words`, one `IV_WORDS` entry each beside `NIGHT`. A case
+whose file names no one to a word still answers it, so asking which motives
+the circle has tells the player nothing: before the file is held every word
+shrugs the same way, and after it a word nobody is tied to says what a person
+the file does not tie to it says. An answer is fixed by two things the file
+prints: whether it ties this person to that motive - then their relation to
+the victim, said as it is at the door - or not, and whether the file has been
+picked up. Two motives that begin with one word (two `Dispute in Year N`) are
+one question, and whoever the file ties to either is tied to it. Nothing in it
+is the killer's, so `cases._check_interview` holds the killer's masked answer
+to an innocent's *for the same motive and the same tie*, over every seed
+(`tests/test_places_by_role.py` reads the tie off the file's own text), and
+refuses a case where a motive in the file has no word to ask it by, or where
+a topic word is also a surname, a door's mark or a document (`World.check`
+refuses the first two as well: a topic is read first, so it would shadow them).
+A topic is not a bit of `HEARD`: asked twice it says the same again.
 
 **Roles are places.** `GO TO ARCHIVE` or `ARCHIVIST` is Judicial,
 `QUARTERMASTER` Supply, `DEPUTY` the Sheriff's Office, and `GATE` is IT, where
@@ -1947,7 +1955,7 @@ beside a door and no paper held says a name.
 **What a Tab draws on** is the words typed before the one begun. After no
 word, the verbs. After `KNOCK` or `ACCUSE`, the door marks of this ring, the
 households beside them and the names the player knows. After `ASK <x> ABOUT`,
-`NIGHT` (an interview's word), the motives the Judicial file names once it is
+`NIGHT` (an interview's word), the motive words (the same in every case) once the Judicial file is
 held, households and known names; after `GO TO`, every room, which `GO TO`
 resolves without being told anything, and the roles (`ARCHIVE`, `GATE`); after `SHOW`,
 what is carried, and after `SHOW <x> TO` a person; after `TAKE` and `DROP` and

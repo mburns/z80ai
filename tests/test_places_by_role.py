@@ -19,6 +19,7 @@ and nobody is named by the places.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import sys
 from pathlib import Path
@@ -33,6 +34,7 @@ import buildif
 import libinterview
 import libtravel
 import libworld
+from libcomplete import Editor, Scene
 from libhost import AgonHost
 from libworld import World
 from test_casebook import flags_for
@@ -78,13 +80,38 @@ def door_of(world: World, who: int) -> str:
     return world.doors[world.names[who].door].name.lower()
 
 
-def file_ties(case: cases.Case, name: str, short: str) -> bool:
-    """Whether the Judicial file, as the player reads it, puts `short` against
-    `name`: read off the file's own words, one `name motive` clause a person."""
+#: What the Judicial file says for each motive word, in version 1's few words and
+#: in a version 3 event's title.
+FILE_SAYS = {
+    "FLAT": "the flat", "SECOND": "the second room", "WATER": "the water dispute",
+    "POST": "the post", "VOTE": "the vote", "THEFT": "theft in year",
+    "DISPUTE": "dispute in year", "RATION": "ration loan in year",
+    "APPOINTMENT": "appointment in year", "SENDING": "sending to clean in year"}
+
+
+def file_ties(case: cases.Case, name: str, word: str) -> bool:
+    """Whether the Judicial file, as the player reads it, ties `name` to the
+    motive `word` asks about: read off the file's own words, one `name motive`
+    clause a person."""
     text = next(c.text for c in case.clues if c.kind == cases.FILE)
     body = text.split("persons of interest: ", 1)[1]
     clause = next((c for c in re.split(r"; | - ", body) if c.startswith(name)), "")
-    return short in clause
+    return FILE_SAYS[word] in clause.lower()
+
+
+def named_words(case: cases.Case) -> set[str]:
+    """The motive words the file uses, by what it says and not by the code."""
+    return {word for word in FILE_SAYS for s in case.circle
+            if file_ties(case, s.name, word)}
+
+
+def phrase_masked(text: str, world: World) -> str:
+    """A motive answer without the name and the motive's own few words."""
+    for _, phrase in cases.MOTIVE_TOPICS:
+        text = text.replace(f"'{phrase[:1].upper()}{phrase[1:]}?", "'TOPIC?")
+    for line in cases.MANNER_LINES.values():
+        text = text.replace(f" {line}", "")
+    return mask(text, world)
 
 
 def mask(text: str, world: World) -> str:
@@ -100,14 +127,13 @@ def mask(text: str, world: World) -> str:
 
 def test_a_motive_is_answered_by_what_the_file_ties_to_the_person(built):
     case, world = next((c, w) for c, w in built if w.interview_words)
-    short_of = dict(cases.topic_words(case))
 
     for who in (w for w in world.interviewed() if w):
-        for word, short in short_of.items():
+        for word, phrase in cases.MOTIVE_TOPICS:
             text = said(world, who, {"file"}, f"ask {door_of(world, who)} about the {word}")
-            theirs = file_ties(case, world.names[who].title, short)
+            theirs = file_ties(case, world.names[who].title, word)
             assert ("It is in the Judicial file against my name" in text) == theirs, text
-            assert (f"{short[:1].upper()}{short[1:]}?" in text), text
+            assert (f"{phrase[:1].upper()}{phrase[1:]}?" in text), text
 
 
 def test_before_the_file_is_read_a_motive_is_a_shrug_for_everybody(built):
@@ -121,7 +147,63 @@ def test_before_the_file_is_read_a_motive_is_a_shrug_for_everybody(built):
 
 
 def case_words(case: cases.Case) -> list[str]:
-    return [word for word, _ in cases.topic_words(case)]
+    """The motive words the case's file uses, in the vocabulary's order."""
+    used = named_words(case)
+    return [word for word in cases.TOPIC_WORDS if word in used]
+
+
+def test_a_motive_the_file_never_names_is_not_known_absent_before_the_file_is_held(
+        db, ledger):
+    """Seed 12 once answered `ask <door> about water` with a shrug and `about vote`
+    with 'I do not know the word': the player learned which motives the circle
+    has before reading the file. Every motive word now answers the same."""
+    present = absent = 0
+    replies: set[str] = set()
+    for conn, seeds in ((db, range(30)), (ledger, range(8))):
+        for seed in seeds:
+            try:
+                case = cases.generate(conn, seed)
+                world = cases.build_world(conn, case)
+            except cases.Unfair:
+                continue
+            used = named_words(case)
+            present += len(used)
+            absent += len(cases.TOPIC_WORDS) - len(used)
+            who = next(w for w in world.interviewed() if w)
+            replies |= {said(world, who, set(), f"ask {door_of(world, who)} about {word.lower()}")
+                        for word in cases.TOPIC_WORDS}
+    assert present > 0
+    assert absent > 0
+    assert {r.removesuffix(" ") for r in replies} == {libworld.SHRUG}
+
+
+def test_once_the_file_is_held_a_motive_it_never_names_answers_as_one_it_does_not_tie(
+        db, ledger):
+    """For anybody, an absent motive word and a present one the file does not tie
+    them to give one reply, bar the motive's own few words."""
+    untied = absent = 0
+    replies: set[str] = set()
+    for conn, seeds in ((db, range(30)), (ledger, range(8))):
+        for seed in seeds:
+            try:
+                case = cases.generate(conn, seed)
+                world = cases.build_world(conn, case)
+            except cases.Unfair:
+                continue
+            used = named_words(case)
+            for who in (w for w in world.interviewed() if w):
+                name = world.names[who].title
+                for word in cases.TOPIC_WORDS:
+                    if file_ties(case, name, word):
+                        continue
+                    untied += word in used
+                    absent += word not in used
+                    replies.add(phrase_masked(said(
+                        world, who, {"file"}, f"ask {door_of(world, who)} about {word}"),
+                        world))
+    assert untied > 0
+    assert absent > 0
+    assert replies == {"'TOPIC? That is not in the Judicial file against my name.' says NAME."}
 
 
 def test_the_killers_masked_motive_answers_are_an_innocents(db, ledger):
@@ -141,12 +223,12 @@ def test_the_killers_masked_motive_answers_are_an_innocents(db, ledger):
             cases_seen += 1
             for who in (w for w in world.interviewed() if w):
                 name = world.names[who].title
-                for word, short in cases.topic_words(case):
+                for word in cases.TOPIC_WORDS:
                     text = said(world, who, {"file"},
                                 f"ask {door_of(world, who)} about the {word}")
-                    tied = file_ties(case, name, short)
+                    tied = file_ties(case, name, word)
                     tied_killers += tied and name == case.killer
-                    answers.setdefault((short, tied), {}).setdefault(
+                    answers.setdefault((word, tied), {}).setdefault(
                         name == case.killer, set()).add(mask(text, world))
     assert cases_seen >= 30
     assert tied_killers > 0
@@ -162,12 +244,10 @@ def test_a_person_the_file_does_not_name_gets_the_neutral_line(ledger):
     world = cases.build_world(ledger, case)
     unnamed = next(i for i, s in enumerate(case.circle, 1)
                    if cases.motive_of(case, s) is None and world.names[i].door is not None)
-    word, short = cases.topic_words(case)[0]
 
-    text = said(world, unnamed, {"file"}, f"ask {door_of(world, unnamed)} about {word}")
+    text = said(world, unnamed, {"file"}, f"ask {door_of(world, unnamed)} about dispute")
 
-    assert text.startswith(f"'{short[:1].upper()}{short[1:]}? That is not in the Judicial "
-                           f"file against my name.'")
+    assert text.startswith("'A dispute? That is not in the Judicial file against my name.'")
 
 
 def test_a_motive_asked_twice_is_answered_the_same_each_time(built):
@@ -197,6 +277,69 @@ def test_a_motive_costs_the_overlay_nothing(built):
                                   if a.who and a.ask < libworld.TOPIC]})
 
     assert world.overlay_bytes == bare.overlay_bytes
+
+
+def with_titles(case: cases.Case, titles: list[str]) -> cases.Case:
+    """`case` with its first motive-holders citing these events instead."""
+    holders = [i for i, s in enumerate(case.circle) if s.motive is not None]
+    circle = list(case.circle)
+    for i, title in zip(holders, titles, strict=False):
+        said_of = f"named with the deceased in the {title}, over a quarrel"
+        circle[i] = dataclasses.replace(circle[i], cause=title, motive=said_of)
+    return dataclasses.replace(case, circle=circle)
+
+
+def test_two_motives_with_one_first_word_are_one_question_both_are_tied_to(ledger):
+    """`Dispute in Year 3` and `Dispute in Year 7` are both `DISPUTE`: the second
+    used to be dropped, and its holder told 'not in the Judicial file against my
+    name' of a motive the file names."""
+    case = with_titles(cases.generate(ledger, 0),
+                       ["Dispute in Year 3", "Dispute in Year 7 (2)"])
+    world = cases.build_world(ledger, case)
+    holders = [i for i, s in enumerate(case.circle, 1)
+               if s.motive is not None and world.names[i].door is not None]
+
+    texts = [said(world, who, {"file"}, f"ask {door_of(world, who)} about dispute")
+             for who in holders[:2]]
+
+    assert len(texts) == 2
+    for text in texts:
+        assert "'A dispute? It is in the Judicial file against my name." in text
+
+
+def test_the_proof_refuses_a_file_motive_with_no_word_to_ask_it_by(ledger):
+    case = with_titles(cases.generate(ledger, 0), ["Gossip in Year 3"])
+
+    with pytest.raises(cases.Unfair, match="no word to ask it by"):
+        cases.build_world(ledger, case)
+
+
+def test_the_proof_refuses_a_motive_word_that_is_a_surname_or_a_door(built):
+    case, world = built[0]
+    kept_names, kept_doors = world.names, world.doors
+    try:
+        world.names = [kept_names[0], dataclasses.replace(kept_names[1], title="Lisa V. Post"),
+                       *kept_names[2:]]
+        with pytest.raises(cases.Unfair, match="also a name"):
+            cases._check_interview(case, world)
+        with pytest.raises(ValueError, match="shadow"):
+            world._check_interview()
+        world.names = kept_names
+        world.doors = [dataclasses.replace(kept_doors[0], name="WATER"), *kept_doors[1:]]
+        with pytest.raises(cases.Unfair, match="also a name"):
+            cases._check_interview(case, world)
+        with pytest.raises(ValueError, match="shadow"):
+            world._check_interview()
+    finally:
+        world.names, world.doors = kept_names, kept_doors
+
+
+def test_the_motive_words_cover_every_kind_of_event_a_file_cites():
+    import motives
+
+    kinds = {kind.split(" ")[0].upper() for kind in motives.KINDS}
+
+    assert kinds <= set(cases.TOPIC_WORDS)
 
 
 # --- the victim's household -----------------------------------------------------------
@@ -351,10 +494,37 @@ def test_the_device_completes_a_role_and_a_motive_as_the_reference_does(built):
         editor.key(key)
     assert editor.tab() == "iv"                       # ARCHIVE and ARCHIVIST share ARCHIV
     asked = Editor(world, scene_read, verbs)
-    for key in f"ask 1a about {case_words(case)[0][:2]}":
+    for key in f"ask 1a about {case_words(case)[0][:3]}":
         asked.key(key)
-    assert asked.tab() == case_words(case)[0][2:].lower() + " "
+    assert asked.tab() == case_words(case)[0][3:].lower() + " "
     unread = Editor(world, scene, verbs)
-    for key in f"ask 1a about {case_words(case)[0][:2]}":
+    for key in f"ask 1a about {case_words(case)[0][:3]}":
         unread.key(key)
     assert unread.tab() == ""
+
+
+def test_the_device_takes_a_role_of_thirteen_letters_whole_and_asks_it_by_twelve(built):
+    """`QUARTERMASTER` is one letter past the twelve a verb's word keeps: `GO TO`
+    reads the whole phrase, `ASK` the twelve, and both mean the same place."""
+    _, world = built[0]
+
+    shown = screens(world, ["go to quartermaster", "ask quartermaste about the post",
+                            "ask quartermaster"])
+
+    assert arrived(world, shown[0], "Supply")
+    assert shown[1] == libinterview.role_ask(world.role("QUARTERMASTER"))
+    assert shown[2] == libinterview.role_ask(world.role("QUARTERMASTER"))
+
+
+def test_the_device_tabs_a_role_past_the_twelve_kept_as_the_reference_does(built):
+    from test_complete import TAB, Rig
+
+    _, world = built[0]
+    scene = Scene(world.start, flags_for(world, set()), tuple(t.at for t in world.things))
+    verbs = {word for word, _ in buildif._words(world)[0]}
+    editor = Editor(world, scene, verbs)
+    for key in "go to quart":
+        editor.key(key)
+
+    assert editor.tab() == "ermaster "
+    Rig(world).check([(scene, "go to quart" + TAB)])

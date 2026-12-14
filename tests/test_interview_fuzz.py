@@ -32,7 +32,7 @@ RING_1, LANDING, RING_2 = range(3)
 FIRST = ["Lisa", "Ann", "Kevin", "Dana", "Sean"]
 LAST = ["Morris", "Lee", "Ortiz", "Smith", "Ann"]
 THINGS = ["log", "roster", "note", "file"]
-#: Motive words a case would give (`cases.topic_words`), and the places that go by
+#: Motive words a case would give (`cases.MOTIVE_TOPICS`), and the places that go by
 #: their work (`cases.ROLE_PLACES`) - one of them longer than a word the parser keeps.
 MOTIVES = ["POST", "WATER", "FLAT", "VOTE", "SECOND"]
 ROLES = ["ARCHIVE", "ARCHIVIST", "QUARTERMASTER", "DEPUTY", "GATE"]
