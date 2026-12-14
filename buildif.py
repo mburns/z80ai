@@ -1338,7 +1338,7 @@ def _emit_ask(b: EZ80Builder, world: World, testify_label: str) -> None:
     # thing and door tables are tried on it - the same word `SPLIT` would
     # have put there had the person been one word.
     b.label("ASK_NAME")
-    b.ld_hl_label("ASK_NOBODY")
+    b.ld_hl_label("ASK_NOROLE" if world.roles else "ASK_NOBODY")
     b.ld_mem_label_hl("WHO_ELSE")
     b.xor_a()
     b.call("WHO_DOOR")

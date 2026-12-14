@@ -135,7 +135,7 @@ SHIFT_WINDOW_TURNS = 2
 MAX_LEVEL = 255
 
 #: Which table answered a `GO TO`.
-ROOM, DOOR, NAME = "room", "door", "name"
+ROOM, DOOR, ROLE, NAME = "room", "door", "role", "name"
 
 #: How a passing is said, by `Row.tail`. `PORTERS` is a direction relative
 #: to the player - porters are passed going the other way - and the device
@@ -223,8 +223,9 @@ def destination(world: World, typed: str, here: int,
     Rooms first, by name, as `World.resolve` fits a title: `Level 34`,
     `Judicial`, `Level 107, the ring`, or one word that is the first or last
     of a name - `go to level` is a tie of every level. Then, for one word, a
-    door's mark on any ring: `go to 1000a`. Then a person, through the door
-    they live behind. `GT_PLACE` on the device.
+    door's mark on any ring: `go to 1000a`; then a role (`go to archivist`,
+    `World.roles`). Then a person, through the door they live behind.
+    `GT_PLACE` on the device.
     """
     if not name_words(typed):
         return Destination(None, 0, [])
@@ -246,6 +247,12 @@ def destination(world: World, typed: str, here: int,
         count, found = ranked(doors[:1] if doors and doors[0][2].room == here else doors)
         if count:
             return Destination(DOOR, count, found)
+        # Then a place by what it is for: `go to archivist`. One room, so never
+        # a tie, and a flag the world names may move it (`Role.at`).
+        role = world.role(typed.upper())
+        if role is not None:
+            room = role.at(flags)
+            return Destination(ROLE, 1, [Place(world.rooms[room].name, room)])
     count, people = world.resolve(typed, here, flags)
     return Destination(NAME if count else None, count, [
         Place(who.title, None if who.door is None

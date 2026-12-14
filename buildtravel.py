@@ -25,10 +25,11 @@ ends on. `TR_SAID` is set by `A_PRINT` and `A_GOTO`; the walk stops on it.
 
 from __future__ import annotations
 
+import libinterview
 import libtravel
 import libworld
 from libez80 import EZ80Builder
-from libworld import DIRECTIONS, NONE, NOWHERE, World
+from libworld import DIRECTIONS, MAX_WORD_LEN, NONE, NOWHERE, World
 
 #: An `ENCTAB` row: the `WHO_NAMES` row a person must be known by (0 for a
 #: shift or the porters), the title, the turn of the day, how many turns,
@@ -55,6 +56,7 @@ def emit_routines(b: EZ80Builder, world: World) -> None:
     _emit_verb(b, world)
     _emit_rooms(b, world)
     _emit_doors(b, world)
+    _emit_roles(b, world)
     _emit_route(b, world)
     _emit_walk(b, world)
     _emit_encounter(b, world)
@@ -80,6 +82,28 @@ def emit_tables(b: EZ80Builder, world: World) -> None:
         if row.name is None:
             b.label(f"ENC_T{index}")
             b.ascii(row.title)
+            b.db(0)
+    if world.roles:
+        # The words as typed to `GO TO`, whole, and as `SPLIT` keeps them for
+        # `ASK`; what a role is (room, the flag that moves it, and the room it
+        # moves to); and what `ASK` says of each.
+        for label, cut in (("ROLEW", None), ("ROLEA", MAX_WORD_LEN)):
+            b.label(label)
+            for index, role in enumerate(world.roles):
+                word = role.word[:cut]
+                b.db(len(word))
+                b.ascii(word)
+                b.db(index)
+            b.db(0)
+        b.label("ROLETAB")
+        for role in world.roles:
+            b.db(role.room, role.flag, role.flag_room)
+        b.label("ROLELINES")
+        for index in range(len(world.roles)):
+            b.fixup_word(f"ROLE_L{index}")
+        for index, role in enumerate(world.roles):
+            b.label(f"ROLE_L{index}")
+            b.ascii(libinterview.role_ask(role))
             b.db(0)
     for label, text in MESSAGES.items():
         b.label(label)
@@ -196,13 +220,18 @@ def _emit_verb(b: EZ80Builder, world: World) -> None:
     b.call("GT_ROOMS")
     b.or_a()
     b.ret_nz()
-    if world.doors:
+    if world.doors or world.roles:
         b.ld_a_mem_label("WHO_WORDS")
         b.cp_n(1)
         b.jr_nz("GF_NAMES")
-        b.call("GT_DOORS")
-        b.or_a()
-        b.ret_nz()
+        if world.doors:
+            b.call("GT_DOORS")
+            b.or_a()
+            b.ret_nz()
+        if world.roles:
+            b.call("GT_ROLES")
+            b.or_a()
+            b.ret_nz()
     b.label("GF_NAMES")
     b.jp("WHO_SEEK")
 
@@ -401,6 +430,92 @@ def _emit_doors(b: EZ80Builder, world: World) -> None:
     b.ld_mem_label_hl("WHO_T")
     b.ld_a_n(libworld.FULL)
     b.jp("WHO_ADD")
+
+
+def _emit_roles(b: EZ80Builder, world: World) -> None:
+    """GT_ROLES: one word against `ROLEW` -> A, 1 if it is a role, listed by
+    the name of the room it is in - the one `Role.at` says with these
+    flags - and 0 if not; `libtravel.destination`. And ASK_NOROLE, which
+    `ASK` jumps to for a name nobody has: a role says its place's command,
+    a word that is not one is `ASK_NOBODY` as ever."""
+    if not world.roles:
+        return
+    b.label("GT_ROLES")
+    b.xor_a()
+    b.ld_mem_label_a("WHO_COUNT")
+    b.ld_mem_label_a("WHO_KIND")
+    b.inc_a()
+    b.ld_mem_label_a("WHO_PLACE")
+    b.ld_hl_label("ROLEW")
+    b.ld_de_label("WHO_BUF")
+    b.ld_a_mem_label("WHO_LEN")
+    b.call("LOOKUP")
+    b.jr_c("GTRO_NO")
+    b.call("RO_ROW")                 # HL the role's row
+    b.ld_a_hl()
+    b.ld_c_a()                       # its room, unless a flag moves it
+    b.inc_hl()
+    b.ld_a_hl()
+    b.cp_n(NONE)
+    b.jr_z("GTRO_ROOM")
+    b.push_hl()
+    b.ld_hl_label("FLAGS")
+    b.ld_de_nn(0)
+    b.ld_e_a()
+    b.add_hl_de()
+    b.ld_a_hl()
+    b.pop_hl()
+    b.or_a()
+    b.jr_z("GTRO_ROOM")
+    b.inc_hl()
+    b.ld_a_hl()
+    b.ld_c_a()
+    b.label("GTRO_ROOM")
+    b.ld_a_c()
+    b.ld_mem_label_a("WHO_R")
+    b.call("ROOMROW")
+    b.call("LDPTR")
+    b.ld_mem_label_hl("WHO_T")
+    b.ld_a_n(NONE)
+    b.ld_mem_label_a("WHO_D")
+    b.ld_a_n(libworld.FULL)
+    b.call("WHO_ADD")
+    b.ld_a_mem_label("WHO_COUNT")
+    b.ret()
+    b.label("GTRO_NO")
+    b.xor_a()
+    b.ret()
+
+    # RO_ROW: A a role -> HL its `ROLETAB` row, three bytes.
+    b.label("RO_ROW")
+    b.ld_hl_nn(0)
+    b.ld_l_a()
+    b.push_hl()
+    b.pop_de()
+    b.add_hl_hl()
+    b.add_hl_de()
+    b.ld_de_label("ROLETAB")
+    b.add_hl_de()
+    b.ret()
+
+    b.label("ASK_NOROLE")
+    b.ld_hl_label("ROLEA")
+    b.ld_de_label("W2")
+    b.ld_a_mem_label("W2LEN")
+    b.call("LOOKUP")
+    b.jp_c("ASK_NOBODY")
+    b.ld_hl_nn(0)
+    b.ld_l_a()
+    b.push_hl()
+    b.pop_de()
+    b.add_hl_hl()
+    b.add_hl_de()                    # x3, a pointer a role
+    b.ld_de_label("ROLELINES")
+    b.add_hl_de()
+    b.call("LDPTR")
+    b.call("PRWRAP")
+    b.call("PRNL")
+    b.jp("TURN")
 
 
 def _emit_route(b: EZ80Builder, world: World) -> None:

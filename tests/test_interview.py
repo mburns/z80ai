@@ -77,7 +77,8 @@ def door_of(world: World, who: int) -> str:
 
 
 def suspects(world: World) -> list[int]:
-    return world.interviewed()
+    """Everybody with answers but the victim, who has one line about the night."""
+    return [who for who in world.interviewed() if who != 0]
 
 
 def mask(text: str, world: World, case: cases.Case) -> str:
@@ -403,7 +404,7 @@ def test_a_manner_frames_what_is_said_and_never_changes_it(mannered):
     """Every answer is the plain one, word for word, and its manner's line
     after it: the same claim, the same relation, the same document."""
     case, world, plain = mannered
-    manner = {s.name: s.manner for s in case.circle}
+    manner = {s.name: s.manner for s in case.circle} | {case.victim: None}
 
     for said_now, said_plain in zip(world.interview, plain.interview, strict=True):
         who = world.names[said_now.who].title

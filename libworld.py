@@ -114,6 +114,10 @@ NONE_HELD = "none held"
 NIGHT, ABOUT = 0, 1
 ABOUT_NAMES = 7
 SHOWN = ABOUT + ABOUT_NAMES
+#: `TOPIC + k` is `ASK <person> ABOUT <World.interview_words[k]>`: a motive the
+#: Judicial file names, by a word of it. Past `SHOWN`, so a topic is not a bit
+#: of `HEARD` and is answered the same every time it is asked.
+TOPIC = SHOWN + 1
 #: The word after `ABOUT` that asks where somebody was. `THE` before it is
 #: noise, so `ASK MORRIS ABOUT THE NIGHT` and `ASK MORRIS ABOUT NIGHT` are
 #: one question.
@@ -303,6 +307,33 @@ class Name:
     #: to know it. None for somebody with no shift or no workplace here.
     shift: int | None = None
     work: int | None = None
+
+
+@dataclass(frozen=True)
+class Role:
+    """A place by what it is for: `GO TO ARCHIVIST` goes to Judicial, and
+    `ASK ARCHIVIST` says that nobody here is called that and where to go.
+    Image, all of it: a case writes its roles from where it put its documents,
+    so a role costs no overlay and says nothing a document does not.
+
+    With `flag` set - a document the player has picked up - the role is
+    `flag_room` instead: the gate is where the gate log is kept, and once
+    the log is held it is the level the log names.
+    """
+
+    #: One word, upper case: what the player types.
+    word: str
+    #: Where it is: an index into `World.rooms`.
+    room: int
+    #: A flag that, once set, moves the role to `flag_room`; or `NONE`.
+    flag: int = NONE
+    flag_room: int = NONE
+
+    def at(self, flags: tuple[int, ...]) -> int:
+        """The room this role is in, given the flags set."""
+        if self.flag != NONE and flags[self.flag]:
+            return self.flag_room
+        return self.room
 
 
 @dataclass(frozen=True)
@@ -742,6 +773,11 @@ class World:
     #: What the people of a case say when asked about the night or a name,
     #: or shown a document (see `Answer`), most specific first.
     interview: list[Answer] = field(default_factory=list)
+    #: The words an interview answers to besides `NIGHT`: `TOPIC + k` is
+    #: word `k`. Image.
+    interview_words: list[str] = field(default_factory=list)
+    #: Places by what they are for, which `GO TO` and `ASK` take as a word.
+    roles: list[Role] = field(default_factory=list)
 
     @property
     def heard_bytes(self) -> int:
@@ -752,9 +788,28 @@ class World:
 
     def interviewed(self) -> list[int]:
         """The names with an answer, in order: the people `ASK` and `SHOW`
-        reach at their doors. A case's victim has none, so whoever answers
-        the victim's door answers as a household, from the card."""
+        reach at their doors. A case's victim has one, about the night - they
+        are dead, and the household is the one to ask - and nothing else, so
+        whoever answers the victim's door answers as a household, from the card."""
         return sorted({a.who for a in self.interview})
+
+    def interview_ask(self, word: str) -> int | None:
+        """The question `word` (upper case, as `SPLIT` leaves it) asks of
+        somebody with answers - `NIGHT` or a `TOPIC` - or None for any other."""
+        if word == NIGHT_WORD:
+            return NIGHT
+        if word in self.interview_words:
+            return TOPIC + self.interview_words.index(word)
+        return None
+
+    def role(self, word: str) -> Role | None:
+        """The role `word` (upper case) names, if the world has one."""
+        return next((r for r in self.roles if r.word == word), None)
+
+    def role_asked(self, word: str) -> Role | None:
+        """The role a verb's one word (`SPLIT` keeps twelve letters, so
+        `QUARTERMASTE`) is for, if the world has one."""
+        return next((r for r in self.roles if r.word[:MAX_WORD_LEN] == word), None)
 
     def notes(self, flags: tuple[int, ...]) -> list[str]:
         """What `NOTES` prints with `flags` set, a list entry a screen line:
@@ -1078,7 +1133,7 @@ class World:
             if not 0 <= a.who < len(self.names) or self.names[a.who].door is None:
                 raise ValueError(f"{where} is said by name {a.who}, who has no "
                                  f"door to be asked at")
-            if not NIGHT <= a.ask <= SHOWN:
+            if not NIGHT <= a.ask < TOPIC + len(self.interview_words):
                 raise ValueError(f"{where} answers no question {a.ask}")
             if ABOUT <= a.ask < SHOWN and a.ask - ABOUT >= len(self.names):
                 raise ValueError(f"{where} is about name {a.ask - ABOUT}, and "
@@ -1104,6 +1159,49 @@ class World:
                                   for t in self.topics for w in t.words):
             raise ValueError(f"a topic is called {NIGHT_WORD!r}, which the "
                              f"people of the case answer first")
+        words = [NIGHT_WORD, *self.interview_words]
+        things = {t.name.upper() for t in self.things}
+        for word in self.interview_words:
+            if (word != word.upper() or not 0 < len(word) <= MAX_WORD_LEN
+                    or " " in word or word in NOISE_WORDS or word in things):
+                raise ValueError(f"{word!r} cannot be a word an interview answers "
+                                 f"to: one upper-case word of at most {MAX_WORD_LEN}, "
+                                 f"not noise and not a thing")
+        # `ASK X ABOUT <word>` reads a topic before a door or a person, so a
+        # word that is also somebody's name or a door's mark would silently
+        # take their place.
+        spoken = {w[:MAX_WORD_LEN].upper() for n in self.names for w in name_words(n.title)}
+        marks = {d.name.upper() for d in self.doors}
+        for word in self.interview_words:
+            if word in spoken or word in marks:
+                raise ValueError(f"{word!r} is a topic and also a name or a door, "
+                                 f"which asking about it would shadow")
+        if len(set(words)) != len(words) or TOPIC + len(self.interview_words) > NONE:
+            raise ValueError(f"the words an interview answers to are not one each: {words}")
+        self._check_roles()
+
+    def _check_roles(self) -> None:
+        """A role is one word, a room that exists and, if a flag moves it, a flag
+        and a room; and no two are one word."""
+        seen: set[str] = set()
+        for role in self.roles:
+            # `GO TO` reads the whole phrase, so a role may be longer than a
+            # word the parser keeps; `ASK` fits the twelve letters it has.
+            if (role.word != role.word.upper() or " " in role.word
+                    or not 0 < len(role.word) <= MAX_INPUT_LEN or role.word in NOISE_WORDS):
+                raise ValueError(f"role {role.word!r} is not one upper-case word of "
+                                 f"at most {MAX_INPUT_LEN}")
+            if role.word[:MAX_WORD_LEN] in {w[:MAX_WORD_LEN] for w in seen}:
+                raise ValueError(f"two roles are one word to ASK: {role.word!r}")
+            if role.word in seen:
+                raise ValueError(f"two roles are called {role.word!r}")
+            seen.add(role.word)
+            rooms = [role.room] + ([role.flag_room] if role.flag != NONE else [])
+            if any(not 0 <= r < len(self.rooms) for r in rooms):
+                raise ValueError(f"role {role.word!r} is in a room that does not exist")
+            if role.flag != NONE and not 0 <= role.flag < self.flags:
+                raise ValueError(f"role {role.word!r} moves on flag {role.flag}, and "
+                                 f"the world reserves {self.flags}")
 
     def _check_people(self, thing_names: set[str]) -> None:
         """Rooms that exist, names that are one person's and nobody else's."""
